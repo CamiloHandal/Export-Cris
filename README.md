@@ -9,16 +9,21 @@ Programa simples para exportar automaticamente todas as fichas da sua conta do *
 
 ## Como usar
 
-### Aba 1 — Exportar do C.R.I.S.
+### Aba 1 — Minha Conta (Exportar do C.R.I.S.)
 1. Baixe e dê dois cliques em **`Export-Cris.exe`**.
    - *Se o Windows mostrar uma tela azul ("O Windows protegeu o computador"), clique em **Mais informações** → **Executar assim mesmo** (acontece apenas porque o programa não tem assinatura digital paga).*
 2. Escolha a pasta onde deseja salvar o backup (por padrão: `Documentos\Backup_CRIS`).
 3. Clique em **Iniciar Exportação**.
 4. Faça login na sua conta do C.R.I.S. na janela do Chrome/Edge que abrir e aguarde!
 
-### Aba 2 — Importar para o Ordo Realitas
-1. Abra a aba **2. Importar para Ordo Realitas**.
-2. Confirme a pasta do backup (onde estão os arquivos `*_dados.json` exportados).
+### Aba 2 — Por Links Públicos (ideal para amigos no celular)
+1. Digite o **Nome do jogador** (será criada uma pasta com esse nome, e dentro dela uma subpasta para cada personagem).
+2. Cole 1 ou vários links de fichas públicas do C.R.I.S. (um por linha ou colados direto do WhatsApp).
+3. Clique em **Exportar Links** — não precisa nem fazer login!
+
+### Aba 3 — Importar para o Ordo Realitas
+1. Abra a aba **3. Importar Ordo Realitas**.
+2. Confirme a pasta do backup (ou a pasta de um jogador específico).
 3. Clique em **Importar no Ordo Realitas** e faça login com Google no site que abrir.
 4. O programa converte cada ficha (atributos, PV/PD/PE/SAN, perícias, ataques, habilidades, rituais, inventário, descrição e retrato) e cria automaticamente na sua conta!
    - *(Opcional: o botão **Só converter JSONs** gera os arquivos `*_ordorealitas.json` sem abrir o navegador, caso queira importar manualmente ficha por ficha.)*

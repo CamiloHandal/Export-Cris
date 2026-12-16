@@ -5,15 +5,15 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from ordo_importer import find_cris_json_files, run_import_to_ordo
-from scraper import run_export
+from scraper import parse_cris_links, run_export, run_export_from_links
 
 
 class ExportCrisApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("Export-CRIS — Backup e Migração para Ordo Realitas")
-        self.geometry("720x620")
-        self.minsize(650, 560)
+        self.geometry("760x660")
+        self.minsize(680, 600)
         self.configure(bg="#13141f")
 
         self.stop_event = threading.Event()
@@ -22,6 +22,10 @@ class ExportCrisApp(tk.Tk):
 
         default_dir = Path.home() / "Documents" / "Backup_CRIS"
         self.output_dir_var = tk.StringVar(value=str(default_dir))
+        self.links_dir_var = tk.StringVar(value=str(default_dir))
+        self.player_name_var = tk.StringVar(value="")
+        self.links_count_var = tk.StringVar(value="Cole 1 ou mais links do C.R.I.S. acima (pode colar direto do WhatsApp).")
+
         self.import_dir_var = tk.StringVar(value=str(default_dir))
         self.import_count_var = tk.StringVar(value="")
 
@@ -52,7 +56,7 @@ class ExportCrisApp(tk.Tk):
             "TNotebook.Tab",
             background="#1c1e2e",
             foreground="#cbd5e1",
-            padding=[14, 7],
+            padding=[12, 7],
             font=("Segoe UI", 10, "bold"),
         )
         style.map(
@@ -63,7 +67,7 @@ class ExportCrisApp(tk.Tk):
 
         # Header
         header = tk.Frame(self, bg=bg)
-        header.pack(fill="x", padx=20, pady=(16, 8))
+        header.pack(fill="x", padx=20, pady=(14, 6))
         tk.Label(
             header,
             text="Export-CRIS",
@@ -73,7 +77,7 @@ class ExportCrisApp(tk.Tk):
         ).pack(anchor="w")
         tk.Label(
             header,
-            text="Exporte suas fichas do C.R.I.S. e importe automaticamente para o Ordo Realitas.",
+            text="Exporte fichas do C.R.I.S. (sua conta ou links públicos) e importe para o Ordo Realitas.",
             font=("Segoe UI", 10),
             fg=muted,
             bg=bg,
@@ -81,20 +85,22 @@ class ExportCrisApp(tk.Tk):
 
         # Tabs
         self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill="x", padx=20, pady=(4, 10))
+        self.notebook.pack(fill="x", padx=20, pady=(4, 8))
 
         tab_export = tk.Frame(self.notebook, bg=bg)
+        tab_links = tk.Frame(self.notebook, bg=bg)
         tab_import = tk.Frame(self.notebook, bg=bg)
-        self.notebook.add(tab_export, text="  1. Exportar do C.R.I.S.  ")
-        self.notebook.add(tab_import, text="  2. Importar para Ordo Realitas  ")
+        self.notebook.add(tab_export, text=" 1. Minha Conta ")
+        self.notebook.add(tab_links, text=" 2. Por Links Públicos ")
+        self.notebook.add(tab_import, text=" 3. Importar Ordo Realitas ")
 
-        # ==================== TAB 1: EXPORTAR DO CRIS ====================
+        # ==================== TAB 1: EXPORTAR MINHA CONTA ====================
         info1 = tk.Frame(tab_export, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
         info1.pack(fill="x", padx=4, pady=(10, 10))
         tk.Label(
             info1,
             text=(
-                "Como exportar:\n"
+                "Como exportar todas as fichas da sua conta:\n"
                 "1. Escolha a pasta onde salvar e clique em \"Iniciar Exportação\".\n"
                 "2. Faça login na sua conta do C.R.I.S. na janela do navegador que abrir.\n"
                 "3. Aguarde — o programa salva PDF, HTML, JSON e fotos de todas as fichas."
@@ -137,31 +143,7 @@ class ExportCrisApp(tk.Tk):
             cursor="hand2",
         ).pack(side="right")
 
-        opts = tk.Frame(tab_export, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
-        opts.pack(fill="x", padx=4, pady=(0, 10))
-        tk.Label(opts, text="O que salvar de cada ficha:", font=("Segoe UI", 10, "bold"), fg=fg, bg=card_bg).pack(
-            anchor="w", padx=12, pady=(8, 4)
-        )
-        checks_row = tk.Frame(opts, bg=card_bg)
-        checks_row.pack(fill="x", padx=12, pady=(0, 8))
-
-        for text, var in [
-            ("PDF completo", self.save_pdf_var),
-            ("JSON (necessário p/ importar)", self.save_json_var),
-            ("HTML", self.save_html_var),
-            ("Retratos", self.save_img_var),
-        ]:
-            tk.Checkbutton(
-                checks_row,
-                text=text,
-                variable=var,
-                font=("Segoe UI", 10),
-                fg=fg,
-                bg=card_bg,
-                selectcolor="#2b2e45",
-                activebackground=card_bg,
-                activeforeground="#ffffff",
-            ).pack(side="left", padx=(0, 12))
+        self._build_format_checkboxes(tab_export, card_bg, fg)
 
         btns1 = tk.Frame(tab_export, bg=bg)
         btns1.pack(fill="x", padx=4, pady=(0, 6))
@@ -215,14 +197,153 @@ class ExportCrisApp(tk.Tk):
         )
         self.open_folder_btn.pack(side="right")
 
-        # ==================== TAB 2: IMPORTAR PARA ORDO REALITAS ====================
+        # ==================== TAB 2: EXPORTAR POR LINKS PÚBLICOS ====================
+        top_links = tk.Frame(tab_links, bg=bg)
+        top_links.pack(fill="x", padx=4, pady=(10, 6))
+
+        # Player name + Base folder side by side
+        player_col = tk.Frame(top_links, bg=bg)
+        player_col.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        tk.Label(player_col, text="Nome do jogador (pasta):", font=("Segoe UI", 10, "bold"), fg=fg, bg=bg).pack(
+            anchor="w"
+        )
+        tk.Entry(
+            player_col,
+            textvariable=self.player_name_var,
+            font=("Segoe UI", 10),
+            bg=card_bg,
+            fg=fg,
+            insertbackground=fg,
+            relief="flat",
+            highlightbackground="#363a57",
+            highlightthickness=1,
+        ).pack(fill="x", ipady=5, pady=(3, 0))
+
+        dir_col = tk.Frame(top_links, bg=bg)
+        dir_col.pack(side="left", fill="x", expand=True)
+        tk.Label(dir_col, text="Pasta base:", font=("Segoe UI", 10, "bold"), fg=fg, bg=bg).pack(anchor="w")
+        dir_row = tk.Frame(dir_col, bg=bg)
+        dir_row.pack(fill="x", pady=(3, 0))
+        tk.Entry(
+            dir_row,
+            textvariable=self.links_dir_var,
+            font=("Segoe UI", 10),
+            bg=card_bg,
+            fg=fg,
+            insertbackground=fg,
+            relief="flat",
+            highlightbackground="#363a57",
+            highlightthickness=1,
+        ).pack(side="left", fill="x", expand=True, ipady=5, padx=(0, 6))
+        tk.Button(
+            dir_row,
+            text="...",
+            command=self._choose_links_folder,
+            font=("Segoe UI", 10),
+            bg="#2b2e45",
+            fg=fg,
+            activebackground="#3b3f5e",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right")
+
+        links_box_frame = tk.Frame(tab_links, bg=bg)
+        links_box_frame.pack(fill="x", padx=4, pady=(4, 6))
+        tk.Label(
+            links_box_frame,
+            text="Links das fichas públicas do C.R.I.S. (um por linha ou colados direto do WhatsApp):",
+            font=("Segoe UI", 10, "bold"),
+            fg=fg,
+            bg=bg,
+        ).pack(anchor="w")
+        self.links_text = scrolledtext.ScrolledText(
+            links_box_frame,
+            height=5,
+            font=("Consolas", 9),
+            bg=card_bg,
+            fg=fg,
+            insertbackground="#ffffff",
+            relief="flat",
+            highlightbackground="#363a57",
+            highlightthickness=1,
+        )
+        self.links_text.pack(fill="x", pady=(4, 2))
+        self.links_text.bind("<KeyRelease>", lambda _e: self._refresh_links_count())
+        self.links_text.bind("<<Paste>>", lambda _e: self.after(50, self._refresh_links_count))
+
+        tk.Label(
+            links_box_frame,
+            textvariable=self.links_count_var,
+            font=("Segoe UI", 9),
+            fg="#a78bfa",
+            bg=bg,
+        ).pack(anchor="w")
+
+        self._build_format_checkboxes(tab_links, card_bg, fg)
+
+        btns_links = tk.Frame(tab_links, bg=bg)
+        btns_links.pack(fill="x", padx=4, pady=(0, 6))
+        self.start_links_btn = tk.Button(
+            btns_links,
+            text="Exportar Links",
+            command=self._start_links_export,
+            font=("Segoe UI", 11, "bold"),
+            bg=accent,
+            fg="#ffffff",
+            activebackground="#6d28d9",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=18,
+            pady=8,
+            cursor="hand2",
+        )
+        self.start_links_btn.pack(side="left")
+
+        self.cancel_btn_links = tk.Button(
+            btns_links,
+            text="Cancelar",
+            command=self._cancel_task,
+            font=("Segoe UI", 10),
+            bg="#3f2230",
+            fg="#fca5a5",
+            activebackground="#5c2b40",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=14,
+            pady=8,
+            state="disabled",
+            cursor="hand2",
+        )
+        self.cancel_btn_links.pack(side="left", padx=(10, 0))
+
+        self.open_links_folder_btn = tk.Button(
+            btns_links,
+            text="Abrir pasta do Jogador",
+            command=self._open_backup_folder,
+            font=("Segoe UI", 10),
+            bg="#1f3b2d",
+            fg="#86efac",
+            activebackground="#29523d",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=14,
+            pady=8,
+            state="disabled",
+            cursor="hand2",
+        )
+        self.open_links_folder_btn.pack(side="right")
+
+        # ==================== TAB 3: IMPORTAR PARA ORDO REALITAS ====================
         info2 = tk.Frame(tab_import, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
         info2.pack(fill="x", padx=4, pady=(10, 10))
         tk.Label(
             info2,
             text=(
                 "Como importar para o Ordo Realitas (ordorealitas.com):\n"
-                "1. Selecione a pasta do backup do C.R.I.S. (onde estão os arquivos *_dados.json).\n"
+                "1. Selecione a pasta do backup do C.R.I.S. (ou a pasta de um jogador específico).\n"
                 "2. Clique em \"Importar no Ordo Realitas\" e faça login com Google na janela que abrir.\n"
                 "3. O programa converte cada ficha e cria automaticamente na sua conta do Ordo Realitas!"
             ),
@@ -333,10 +454,10 @@ class ExportCrisApp(tk.Tk):
         self.progress.pack(fill="x", pady=(4, 0))
 
         log_frame = tk.Frame(self, bg=bg)
-        log_frame.pack(fill="both", expand=True, padx=20, pady=(4, 16))
+        log_frame.pack(fill="both", expand=True, padx=20, pady=(4, 14))
         self.log_box = scrolledtext.ScrolledText(
             log_frame,
-            height=9,
+            height=8,
             font=("Consolas", 9),
             bg="#0d0e16",
             fg="#d1d5db",
@@ -348,18 +469,59 @@ class ExportCrisApp(tk.Tk):
         )
         self.log_box.pack(fill="both", expand=True)
 
+    def _build_format_checkboxes(self, parent: tk.Frame, card_bg: str, fg: str) -> None:
+        opts = tk.Frame(parent, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
+        opts.pack(fill="x", padx=4, pady=(0, 8))
+        tk.Label(opts, text="O que salvar de cada ficha:", font=("Segoe UI", 10, "bold"), fg=fg, bg=card_bg).pack(
+            anchor="w", padx=12, pady=(6, 3)
+        )
+        checks_row = tk.Frame(opts, bg=card_bg)
+        checks_row.pack(fill="x", padx=12, pady=(0, 6))
+
+        for text, var in [
+            ("PDF completo", self.save_pdf_var),
+            ("JSON (p/ importar)", self.save_json_var),
+            ("HTML", self.save_html_var),
+            ("Retratos", self.save_img_var),
+        ]:
+            tk.Checkbutton(
+                checks_row,
+                text=text,
+                variable=var,
+                font=("Segoe UI", 10),
+                fg=fg,
+                bg=card_bg,
+                selectcolor="#2b2e45",
+                activebackground=card_bg,
+                activeforeground="#ffffff",
+            ).pack(side="left", padx=(0, 12))
+
     def _choose_export_folder(self) -> None:
         chosen = filedialog.askdirectory(initialdir=self.output_dir_var.get(), title="Escolha onde salvar o backup")
         if chosen:
             self.output_dir_var.set(chosen)
+            self.links_dir_var.set(chosen)
             self.import_dir_var.set(chosen)
             self._refresh_import_count()
+
+    def _choose_links_folder(self) -> None:
+        chosen = filedialog.askdirectory(initialdir=self.links_dir_var.get(), title="Escolha a pasta base")
+        if chosen:
+            self.links_dir_var.set(chosen)
 
     def _choose_import_folder(self) -> None:
         chosen = filedialog.askdirectory(initialdir=self.import_dir_var.get(), title="Escolha a pasta do Backup_CRIS")
         if chosen:
             self.import_dir_var.set(chosen)
             self._refresh_import_count()
+
+    def _refresh_links_count(self) -> None:
+        raw = self.links_text.get("1.0", "end")
+        links = parse_cris_links(raw)
+        if links:
+            self.links_count_var.set(f"{len(links)} link(s) válido(s) do C.R.I.S. detectado(s)!")
+        else:
+            self.links_count_var.set("Cole 1 ou mais links do C.R.I.S. acima (ex.: https://crisordemparanormal.com/agente/...).")
 
     def _refresh_import_count(self) -> None:
         folder = Path(self.import_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
@@ -390,9 +552,11 @@ class ExportCrisApp(tk.Tk):
         state_idle = "disabled" if running else "normal"
         state_run = "normal" if running else "disabled"
         self.start_export_btn.configure(state=state_idle)
+        self.start_links_btn.configure(state=state_idle)
         self.start_import_btn.configure(state=state_idle)
         self.convert_only_btn.configure(state=state_idle)
         self.cancel_btn_1.configure(state=state_run)
+        self.cancel_btn_links.configure(state=state_run)
         self.cancel_btn_2.configure(state=state_run)
 
     def _clear_log(self) -> None:
@@ -401,6 +565,7 @@ class ExportCrisApp(tk.Tk):
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
 
+    # ---- Tab 1: Account Export ----
     def _start_export(self) -> None:
         if not any([self.save_pdf_var.get(), self.save_json_var.get(), self.save_html_var.get(), self.save_img_var.get()]):
             messagebox.showwarning("Nenhuma opção marcada", "Marque pelo menos um formato para exportar.")
@@ -428,13 +593,64 @@ class ExportCrisApp(tk.Tk):
                 on_progress=self._update_progress,
                 stop_event=self.stop_event,
             )
-            self.after(0, lambda: self._on_export_finished(result, None))
+            self.after(0, lambda: self._on_export_finished(result, None, from_links=False))
         except Exception as e:
             self._append_log(f"\nERRO: {e}")
-            self.after(0, lambda: self._on_export_finished(None, str(e)))
+            self.after(0, lambda: self._on_export_finished(None, str(e), from_links=False))
 
-    def _on_export_finished(self, result: dict | None, error: str | None) -> None:
+    # ---- Tab 2: Public Links Export ----
+    def _start_links_export(self) -> None:
+        if not any([self.save_pdf_var.get(), self.save_json_var.get(), self.save_html_var.get(), self.save_img_var.get()]):
+            messagebox.showwarning("Nenhuma opção marcada", "Marque pelo menos um formato para exportar.")
+            return
+
+        raw_text = self.links_text.get("1.0", "end")
+        links = parse_cris_links(raw_text)
+        if not links:
+            messagebox.showwarning(
+                "Nenhum link válido",
+                "Cole pelo menos um link de ficha do C.R.I.S.\nExemplo: https://crisordemparanormal.com/agente/...",
+            )
+            return
+
+        base_dir = Path(self.links_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
+        player_name = self.player_name_var.get().strip()
+        self.last_output_dir = base_dir
+        self.stop_event.clear()
+        self._set_running_state(True)
+        self.open_links_folder_btn.configure(state="disabled")
+        self._clear_log()
+
+        self.worker_thread = threading.Thread(
+            target=self._run_links_worker,
+            args=(links, base_dir, player_name),
+            daemon=True,
+        )
+        self.worker_thread.start()
+
+    def _run_links_worker(self, links: list[str], base_dir: Path, player_name: str) -> None:
+        try:
+            result = run_export_from_links(
+                links=links,
+                output_dir=base_dir,
+                player_name=player_name,
+                save_pdf=self.save_pdf_var.get(),
+                save_json=self.save_json_var.get(),
+                save_html=self.save_html_var.get(),
+                save_image=self.save_img_var.get(),
+                log=self._append_log,
+                on_progress=self._update_progress,
+                stop_event=self.stop_event,
+            )
+            self.after(0, lambda: self._on_export_finished(result, None, from_links=True))
+        except Exception as e:
+            self._append_log(f"\nERRO: {e}")
+            self.after(0, lambda: self._on_export_finished(None, str(e), from_links=True))
+
+    def _on_export_finished(self, result: dict | None, error: str | None, from_links: bool = False) -> None:
         self._set_running_state(False)
+        if result and result.get("target_dir"):
+            self.last_output_dir = Path(result["target_dir"])
         self.import_dir_var.set(str(self.last_output_dir or self.output_dir_var.get()))
         self._refresh_import_count()
 
@@ -444,7 +660,10 @@ class ExportCrisApp(tk.Tk):
             return
 
         if result and result.get("exported", 0) > 0:
-            self.open_folder_btn.configure(state="normal")
+            if from_links:
+                self.open_links_folder_btn.configure(state="normal")
+            else:
+                self.open_folder_btn.configure(state="normal")
             exported = result["exported"]
             total = result["total"]
             errs = len(result.get("errors", []))
@@ -457,15 +676,16 @@ class ExportCrisApp(tk.Tk):
         elif result and result.get("cancelled"):
             self.status_var.set("Exportação cancelada.")
         else:
-            messagebox.showinfo("Aviso", "Nenhuma ficha foi encontrada para exportar.")
+            messagebox.showinfo("Aviso", "Nenhuma ficha foi exportada. Verifique os links ou permissões de privacidade.")
 
+    # ---- Tab 3: Ordo Realitas Import ----
     def _start_import(self, convert_only: bool = False) -> None:
         imp_dir = Path(self.import_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
         files = find_cris_json_files(imp_dir)
         if not files:
             messagebox.showwarning(
                 "Nenhuma ficha encontrada",
-                f"Não encontrei arquivos '*_dados.json' em:\n{imp_dir}\n\nExporte suas fichas do C.R.I.S. primeiro na Aba 1 (com JSON marcado).",
+                f"Não encontrei arquivos '*_dados.json' em:\n{imp_dir}\n\nExporte suas fichas do C.R.I.S. primeiro (com JSON marcado).",
             )
             return
 
@@ -534,6 +754,7 @@ class ExportCrisApp(tk.Tk):
         self.stop_event.set()
         self.status_var.set("Cancelando...")
         self.cancel_btn_1.configure(state="disabled")
+        self.cancel_btn_links.configure(state="disabled")
         self.cancel_btn_2.configure(state="disabled")
 
     def _open_backup_folder(self) -> None:

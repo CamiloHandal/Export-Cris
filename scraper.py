@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 import requests
 from playwright.sync_api import BrowserContext, Page, Playwright, sync_playwright
 
-from exporter import save_sheet_files, write_catalog_index
+from exporter import sanitize_filename, save_sheet_files, write_catalog_index
 
 CRIS_AGENTS_URL = "https://crisordemparanormal.com/agentes"
 
@@ -640,6 +640,131 @@ def run_export(
                 "exported": len(exported_summary),
                 "errors": errors,
                 "index_path": str(index_path),
+                "cancelled": stop_event.is_set(),
+            }
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+
+def parse_cris_links(raw_text: str) -> List[str]:
+    """Extract unique C.R.I.S. agent URLs from arbitrary pasted text (lines, commas, WhatsApp messages)."""
+    if not raw_text:
+        return []
+    matches = re.findall(r"https?://(?:www\.)?crisordemparanormal\.com/agente/[A-Za-z0-9_-]+", raw_text)
+    seen = set()
+    unique: List[str] = []
+    for url in matches:
+        clean_url = url.rstrip("/")
+        if clean_url not in seen:
+            seen.add(clean_url)
+            unique.append(clean_url)
+    return unique
+
+
+def run_export_from_links(
+    links: List[str],
+    output_dir: Path,
+    player_name: str,
+    save_pdf: bool,
+    save_json: bool,
+    save_html: bool,
+    save_image: bool,
+    log: Callable[[str], None],
+    on_progress: Callable[[int, int, str], None],
+    stop_event: threading.Event,
+) -> Dict[str, Any]:
+    clean_links = [u.strip().rstrip("/") for u in links if u and u.strip()]
+    if not clean_links:
+        return {
+            "total": 0,
+            "exported": 0,
+            "errors": ["Nenhum link válido do C.R.I.S. encontrado."],
+            "target_dir": str(output_dir),
+            "cancelled": False,
+        }
+
+    safe_player = sanitize_filename(player_name, fallback="") if (player_name or "").strip() else ""
+    target_root = (output_dir / safe_player) if safe_player else output_dir
+    target_root.mkdir(parents=True, exist_ok=True)
+
+    exported_summary: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    total = len(clean_links)
+
+    log(f"Iniciando exportação de {total} link(s) para: {target_root}")
+
+    with sync_playwright() as p:
+        context = _launch_browser(p, log)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+
+            for idx, url in enumerate(clean_links):
+                if stop_event.is_set():
+                    log("Exportação cancelada pelo usuário.")
+                    break
+
+                try:
+                    on_progress(idx, total, f"Exportando link ({idx + 1}/{total})...")
+                    log(f"[{idx + 1}/{total}] Abrindo link: {url}")
+
+                    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    _wait_sheet_loaded(page, timeout_ms=25000)
+
+                    sheet = _extract_current_sheet(page, card_meta={})
+                    agent_label = sheet.get("header", {}).get("personagem") or f"Agente_{idx + 1}"
+                    on_progress(idx, total, f"Salvando ({idx + 1}/{total}): {agent_label}...")
+
+                    portrait_url = sheet.get("header", {}).get("portrait_url") or ""
+                    portrait_bytes, portrait_ext = _download_image(portrait_url)
+
+                    paths = save_sheet_files(
+                        output_root=target_root,
+                        sheet=sheet,
+                        portrait_bytes=portrait_bytes,
+                        portrait_ext=portrait_ext,
+                        save_json=save_json,
+                        save_html=save_html,
+                        save_image=save_image,
+                    )
+
+                    pdf_ok = False
+                    if save_pdf:
+                        pdf_ok = _render_pdf_via_cdp(context, paths["html_content"], paths["pdf_target"])
+                        if not pdf_ok:
+                            log(f"  Aviso: não foi possível gerar o PDF de {agent_label}, mas HTML/JSON foram salvos.")
+
+                    rel_folder = Path(paths["folder"]).relative_to(target_root).as_posix()
+                    exported_summary.append(
+                        {
+                            "id": sheet.get("id", ""),
+                            "name": agent_label,
+                            "class": sheet.get("header", {}).get("classe", ""),
+                            "rel_pdf": f"{rel_folder}/{Path(paths['pdf_target']).name}" if pdf_ok else "",
+                            "rel_html": f"{rel_folder}/{Path(paths['html']).name}" if "html" in paths else "",
+                            "rel_json": f"{rel_folder}/{Path(paths['json']).name}" if "json" in paths else "",
+                            "rel_img": f"{rel_folder}/{Path(paths['image']).name}" if "image" in paths else "",
+                        }
+                    )
+                    log(f"  ✓ Salvo em {rel_folder}/")
+
+                except Exception as e:
+                    err_msg = f"Erro no link #{idx + 1} ({url}): {e} (verifique se a ficha está pública)"
+                    errors.append(err_msg)
+                    log(f"  ✗ {err_msg}")
+
+            index_path = write_catalog_index(target_root, exported_summary)
+            on_progress(total, total, f"Concluído! {len(exported_summary)}/{total} fichas exportadas.")
+            log(f"\nExportação por links finalizada! Catálogo salvo em: {index_path}")
+
+            return {
+                "total": total,
+                "exported": len(exported_summary),
+                "errors": errors,
+                "index_path": str(index_path),
+                "target_dir": str(target_root),
                 "cancelled": stop_event.is_set(),
             }
         finally:
