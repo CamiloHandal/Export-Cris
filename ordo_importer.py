@@ -181,8 +181,16 @@ def _extract_proficiencies(stats: Dict[str, Any]) -> Dict[str, bool]:
     }
 
 
-def _extract_attacks(combat_tab: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _extract_attacks(combat_tab: Dict[str, Any]) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     attacks: List[Dict[str, Any]] = []
+    attack_habs: List[Dict[str, Any]] = []
+
+    meta_line_re = re.compile(
+        r"^(Dano|Cr[íi]tico|Ataque B[ôo]nus|Tipo de Dano|Dano Extra|Alcance|Per[íi]cia|Atributo Dano)\s*:",
+        re.I,
+    )
+    dice_only_re = re.compile(r"^[\d\s+\-*/dDxX().,]+$")
+
     for card in combat_tab.get("cards", []):
         name = (card.get("title") or "").strip()
         body = _strip_ui_words(card.get("body") or "")
@@ -190,6 +198,9 @@ def _extract_attacks(combat_tab: Dict[str, Any]) -> List[Dict[str, Any]]:
             continue
 
         dano = ""
+        dano_extra = ""
+        tipo_dano = ""
+        crit_raw = ""
         margem = 20
         mult = "x2"
         alcance = ""
@@ -201,50 +212,109 @@ def _extract_attacks(combat_tab: Dict[str, Any]) -> List[Dict[str, Any]]:
         if m_mun:
             max_municao = int(m_mun.group(1))
 
-        m_dano = re.search(r"Dano:\s*([^\n]+)", body, re.I)
+        m_dano = re.search(r"^Dano:\s*(.*)$", body, re.I | re.M)
         if m_dano:
             dano = m_dano.group(1).strip()
 
-        m_crit = re.search(r"Cr[íi]tico:\s*([^\n]+)", body, re.I)
+        m_dano_extra = re.search(r"^Dano Extra:\s*(.*)$", body, re.I | re.M)
+        if m_dano_extra:
+            dano_extra = m_dano_extra.group(1).strip()
+
+        m_tipo = re.search(r"^Tipo de Dano:\s*(.*)$", body, re.I | re.M)
+        if m_tipo:
+            tipo_dano = m_tipo.group(1).strip()
+
+        m_crit = re.search(r"^Cr[íi]tico:\s*(.*)$", body, re.I | re.M)
         if m_crit:
-            crit_str = m_crit.group(1).strip()
-            m_mc = re.search(r"(\d+)\s*/\s*(x\d+)", crit_str, re.I)
+            crit_raw = m_crit.group(1).strip()
+            m_mc = re.search(r"(\d+)\s*/\s*(x\d+)", crit_raw, re.I)
             if m_mc:
                 margem = int(m_mc.group(1))
                 mult = m_mc.group(2).lower()
             else:
-                m_x = re.search(r"(x\d+)", crit_str, re.I)
+                m_x = re.search(r"(x\d+)", crit_raw, re.I)
                 if m_x:
                     mult = m_x.group(1).lower()
-                m_m = re.search(r"\b(\d{2})\b", crit_str)
+                m_m = re.search(r"\b(\d{2})\b", crit_raw)
                 if m_m:
                     margem = int(m_m.group(1))
 
-        m_bonus = re.search(r"Ataque B[ôo]nus:\s*(-?\d+)", body, re.I)
+        m_bonus = re.search(r"^Ataque B[ôo]nus:\s*(-?\d+)", body, re.I | re.M)
         if m_bonus:
             atk_bonus = int(m_bonus.group(1))
 
-        m_alc = re.search(r"Alcance:\s*([^\n]+)", body, re.I)
+        m_alc = re.search(r"^Alcance:\s*(.*)$", body, re.I | re.M)
         if m_alc:
             alc = m_alc.group(1).strip()
             if alc != "-":
                 alcance = alc
 
-        m_sk = re.search(r"Per[íi]cia:\s*([^\n]+)", body, re.I)
+        m_sk = re.search(r"^Per[íi]cia:\s*(.*)$", body, re.I | re.M)
         if m_sk:
             sk = m_sk.group(1).strip()
             if sk in ("Luta", "Pontaria", "Artes", "Ocultismo"):
                 skill = sk
 
+        # Detect any embedded text / special rules inside the attack card
+        extra_lines: List[str] = []
+        for line in body.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            if meta_line_re.match(s):
+                continue
+            # Ignore stray ammo counter numbers like "18 2" or "16 3"
+            if re.fullmatch(r"\d+(\s+\d+)?", s):
+                continue
+            extra_lines.append(s)
+
+        has_text_damage = bool(
+            dano
+            and dano.lower() not in ("nenhum", "-")
+            and not dice_only_re.match(dano)
+        )
+        has_embedded_text = bool(extra_lines or has_text_damage)
+
+        if has_embedded_text:
+            summary_parts: List[str] = []
+            if dano and dano.lower() not in ("nenhum", "-"):
+                summary_parts.append(f"Dano: {dano}")
+            if dano_extra:
+                summary_parts.append(f"Dano Extra: {dano_extra}")
+            if tipo_dano and tipo_dano != "-":
+                summary_parts.append(f"Tipo: {tipo_dano}")
+            if crit_raw and crit_raw != "-":
+                summary_parts.append(f"Crítico: {crit_raw}")
+            if alcance:
+                summary_parts.append(f"Alcance: {alcance}")
+            if skill:
+                summary_parts.append(f"Perícia: {skill}")
+
+            hab_blocks: List[str] = []
+            if summary_parts:
+                hab_blocks.append(" | ".join(summary_parts))
+            if extra_lines:
+                hab_blocks.append("\n\n".join(extra_lines))
+
+            attack_habs.append(
+                {
+                    "n": f"[Ataque] {name or 'Ataque'}",
+                    "d": "\n\n".join(hab_blocks).strip(),
+                    "_collapsed": True,
+                }
+            )
+
         # Ordo Realitas mult select supports x2, x3, x4 (fallback x4 if x5)
         if mult not in ("x2", "x3", "x4"):
             mult = "x4" if mult.startswith("x") and _to_int(mult, 2) >= 4 else "x2"
+
+        atk_dano_clean = "" if dano.lower() in ("nenhum", "-") or has_text_damage else dano
 
         attacks.append(
             {
                 "n": name or "Ataque",
                 "t": "",
-                "d": dano,
+                "d": atk_dano_clean,
                 "c": alcance,
                 "margem": margem,
                 "mult": mult,
@@ -255,7 +325,7 @@ def _extract_attacks(combat_tab: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "customDmgBonus": 0,
             }
         )
-    return attacks
+    return attacks, attack_habs
 
 
 def _extract_abilities(hab_tab: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -447,6 +517,9 @@ def convert_cris_to_ordo(cris_json: Dict[str, Any], portrait_path: Optional[Path
     rit_tab = tabs.get("RITUAIS") or {}
     inv_tab = tabs.get("INVENTÁRIO") or tabs.get("INVENTARIO") or {}
 
+    attacks, attack_habs = _extract_attacks(combat_tab)
+    all_habs = _extract_abilities(hab_tab) + attack_habs
+
     return {
         "_barraExtraEnabled": False,
         "_extraBarsCount": 0,
@@ -472,7 +545,7 @@ def convert_cris_to_ordo(cris_json: Dict[str, Any], portrait_path: Optional[Path
         "customSanBonus": 0,
         "dataCriacao": datetime.now().strftime("%d/%m/%Y"),
         "glowColor": "#7c3aed",
-        "hab": _extract_abilities(hab_tab),
+        "hab": all_habs,
         "nex": nex,
         "nivel": nivel,
         "nome": nome,
@@ -508,7 +581,7 @@ def convert_cris_to_ordo(cris_json: Dict[str, Any], portrait_path: Optional[Path
         },
         "trilha": "",
         "inv": _extract_inventory(inv_tab),
-        "atk": _extract_attacks(combat_tab),
+        "atk": attacks,
         "res": resistencias,
         "_powerBonuses": {},
         "condicoesAtivas": [],
