@@ -22,11 +22,15 @@ Programa simples para exportar automaticamente todas as fichas da sua conta do *
 3. Clique em **Exportar Links** — não precisa nem fazer login!
 
 ### Aba 3 — Importar para o Ordo Realitas
-1. Abra a aba **3. Importar Ordo Realitas**.
+1. Abra a aba **3. Ordo Realitas**.
 2. Confirme a pasta do backup (ou a pasta de um jogador específico).
 3. Clique em **Importar no Ordo Realitas** e faça login com Google no site que abrir.
 4. O programa converte cada ficha (atributos, PV/PD/PE/SAN, perícias, ataques, habilidades, rituais, inventário, descrição e retrato) e cria automaticamente na sua conta!
    - *(Opcional: o botão **Só converter JSONs** gera os arquivos `*_ordorealitas.json` sem abrir o navegador, caso queira importar manualmente ficha por ficha.)*
+
+### Aba 4 — C.R.I.S. Offline (100% local, sem internet)
+1. Abra a aba **4. C.R.I.S. Offline** e clique em **Abrir C.R.I.S. Offline no Navegador**.
+2. Ele importa automaticamente todas as fichas e fotos do seu `Backup_CRIS` e abre uma interface offline com o mesmo layout do C.R.I.S. (3 colunas, pentagrama de atributos, barras de PV/PE/SAN/PD, perícias com rolagem de dados e as 5 abas editáveis), salvando tudo localmente no seu PC!
 
 ## O que é salvo no backup
 Para cada personagem da sua conta, é criada uma pasta com:

@@ -101,7 +101,7 @@ def _extract_attributes(stats: Dict[str, Any]) -> List[int]:
         if any(k in by_key for k in order):
             return [by_key.get(k, 1) for k in order]
 
-    # 2. Fallback: first 5 integer lines in stats.raw_text (CRIS pentagram order)
+    # 2. Fallback: first 5 integer lines in stats.raw_text (CRIS pentagram DOM order: FOR, AGI, INT, VIG, PRE)
     raw = str(stats.get("raw_text", ""))
     nums: List[int] = []
     for line in raw.splitlines():
@@ -113,7 +113,8 @@ def _extract_attributes(stats: Dict[str, Any]) -> List[int]:
         elif nums:
             break
     if len(nums) == 5:
-        return nums
+        # Map CRIS [FOR, AGI, INT, VIG, PRE] -> [AGI, FOR, INT, PRE, VIG]
+        return [nums[1], nums[0], nums[2], nums[4], nums[3]]
     return [1, 1, 1, 1, 1]
 
 
@@ -521,6 +522,7 @@ def convert_cris_to_ordo(cris_json: Dict[str, Any], portrait_path: Optional[Path
     all_habs = _extract_abilities(hab_tab) + attack_habs
 
     return {
+        "_attrsFixed": True,
         "_barraExtraEnabled": False,
         "_extraBarsCount": 0,
         "_extraLabel": "extra",
@@ -829,6 +831,214 @@ def run_import_to_ordo(
                 "total": total,
                 "imported": imported,
                 "converted": len(converted_pairs),
+                "errors": errors,
+                "cancelled": stop_event.is_set(),
+            }
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+
+def fix_local_attributes(
+    backup_dir: Path,
+    log: Callable[[str], None],
+    force: bool = False,
+) -> Dict[str, int]:
+    """Swap AGI<->FOR and PRE<->VIG on previously exported *_ordorealitas.json and C.R.I.S. Offline JSON files."""
+    fixed_ordo = 0
+    fixed_offline = 0
+    skipped = 0
+
+    if not backup_dir.exists():
+        log(f"Pasta não encontrada: {backup_dir}")
+        return {"fixed_ordo": 0, "fixed_offline": 0, "skipped": 0}
+
+    # 1. Fix *_ordorealitas.json files
+    for p in sorted(backup_dir.rglob("*_ordorealitas.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if data.get("_attrsFixed") and not force:
+                skipped += 1
+                continue
+            attr = data.get("attr")
+            if isinstance(attr, list) and len(attr) == 5:
+                old_agi, old_for, old_int, old_pre, old_vig = attr
+                data["attr"] = [old_for, old_agi, old_int, old_vig, old_pre]
+                data["_attrsFixed"] = True
+                p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                fixed_ordo += 1
+                log(
+                    f"  ✓ [Ordo JSON] {data.get('nome', p.name)}: "
+                    f"AGI {old_agi}→{old_for}, FOR {old_for}→{old_agi}, PRE {old_pre}→{old_vig}, VIG {old_vig}→{old_pre}"
+                )
+        except Exception as e:
+            log(f"  ✗ Erro em {p.name}: {e}")
+
+    # 2. Fix _cris_offline/agents/*.json files
+    offline_dir = backup_dir / "_cris_offline" / "agents"
+    if offline_dir.exists():
+        for p in sorted(offline_dir.glob("*.json")):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if data.get("_attrsFixed") and not force:
+                    skipped += 1
+                    continue
+                attrs = data.get("attributes")
+                if isinstance(attrs, dict) and all(k in attrs for k in ("AGI", "FOR", "PRE", "VIG")):
+                    old_agi, old_for = attrs["AGI"], attrs["FOR"]
+                    old_pre, old_vig = attrs["PRE"], attrs["VIG"]
+                    attrs["AGI"], attrs["FOR"] = old_for, old_agi
+                    attrs["PRE"], attrs["VIG"] = old_vig, old_pre
+                    data["_attrsFixed"] = True
+                    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                    fixed_offline += 1
+                    name = data.get("header", {}).get("personagem", p.stem)
+                    log(
+                        f"  ✓ [C.R.I.S. Offline] {name}: "
+                        f"AGI {old_agi}→{old_for}, FOR {old_for}→{old_agi}, PRE {old_pre}→{old_vig}, VIG {old_vig}→{old_pre}"
+                    )
+            except Exception as e:
+                log(f"  ✗ Erro em {p.name}: {e}")
+
+    return {"fixed_ordo": fixed_ordo, "fixed_offline": fixed_offline, "skipped": skipped}
+
+
+def run_fix_attributes_in_ordo(
+    log: Callable[[str], None],
+    on_progress: Callable[[int, int, str], None],
+    stop_event: threading.Event,
+) -> Dict[str, Any]:
+    """Open ordorealitas.com, wait for login, and swap AGI<->FOR and PRE<->VIG on all sheets in the account."""
+    fixed = 0
+    errors: List[str] = []
+
+    with sync_playwright() as p:
+        context = _launch_browser(p, log)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.on("dialog", lambda d: d.accept())
+
+            log("Abrindo o Ordo Realitas (https://ordorealitas.com/)...")
+            page.goto(ORDO_URL, wait_until="domcontentloaded", timeout=30000)
+
+            log("Aguardando você fazer login com Google no Ordo Realitas...")
+            on_progress(0, 1, "Faça login no Ordo Realitas na janela do navegador...")
+
+            logged_in = False
+            while not stop_event.is_set():
+                try:
+                    if page.locator("div.card.card-add").is_visible() or (
+                        page.locator("#viewDashboard").is_visible() and page.locator("#listArea").is_visible()
+                    ):
+                        logged_in = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.8)
+
+            if stop_event.is_set() or not logged_in:
+                return {"total": 0, "fixed": 0, "errors": errors, "cancelled": stop_event.is_set()}
+
+            page.wait_for_timeout(1200)
+            cards = page.locator("#listArea a.card.card-link[data-ficha-id]")
+            total = cards.count()
+            log(f"Encontradas {total} ficha(s) no Ordo Realitas.")
+
+            if total == 0:
+                on_progress(1, 1, "Nenhuma ficha encontrada no Ordo Realitas.")
+                return {"total": 0, "fixed": 0, "errors": errors, "cancelled": False}
+
+            # Collect all ficha IDs first so navigation doesn't shift indices
+            ficha_ids: List[str] = []
+            for i in range(total):
+                fid = cards.nth(i).get_attribute("data-ficha-id")
+                if fid:
+                    ficha_ids.append(fid)
+
+            for idx, fid in enumerate(ficha_ids):
+                if stop_event.is_set():
+                    log("Correção interrompida pelo usuário.")
+                    break
+
+                try:
+                    on_progress(idx, len(ficha_ids), f"Corrigindo ({idx + 1}/{len(ficha_ids)})...")
+                    card_loc = page.locator(f"#listArea a.card.card-link[data-ficha-id='{fid}']")
+                    if card_loc.count() > 0 and card_loc.first.is_visible():
+                        card_loc.first.click()
+                    else:
+                        page.goto(f"{ORDO_URL}ficha/{fid}", wait_until="domcontentloaded", timeout=30000)
+
+                    page.locator("#viewFicha").wait_for(state="visible", timeout=20000)
+                    page.locator("#atr_agi").wait_for(state="visible", timeout=15000)
+                    page.wait_for_timeout(600)
+
+                    res = page.evaluate(
+                        """() => {
+                            const nome = document.getElementById('fNome')?.value || 'Ficha';
+                            const agiEl = document.getElementById('atr_agi');
+                            const forEl = document.getElementById('atr_for');
+                            const preEl = document.getElementById('atr_pre');
+                            const vigEl = document.getElementById('atr_vig');
+                            if (!agiEl || !forEl || !preEl || !vigEl) return { ok: false, nome };
+
+                            const oldAgi = agiEl.value;
+                            const oldFor = forEl.value;
+                            const oldPre = preEl.value;
+                            const oldVig = vigEl.value;
+
+                            agiEl.value = oldFor;
+                            forEl.value = oldAgi;
+                            preEl.value = oldVig;
+                            vigEl.value = oldPre;
+
+                            for (const el of [agiEl, forEl, preEl, vigEl]) {
+                                el.dispatchEvent(new Event('input', { bubbles: true }));
+                                el.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                            if (typeof calcAll === 'function') calcAll();
+                            if (typeof save === 'function') save();
+                            if (typeof saveImmediate === 'function') saveImmediate();
+
+                            return { ok: true, nome, oldAgi, oldFor, oldPre, oldVig };
+                        }"""
+                    )
+                    page.wait_for_timeout(1200)
+
+                    if res and res.get("ok"):
+                        fixed += 1
+                        log(
+                            f"  ✓ [{idx + 1}/{len(ficha_ids)}] {res['nome']}: "
+                            f"AGI {res['oldAgi']}→{res['oldFor']}, FOR {res['oldFor']}→{res['oldAgi']}, "
+                            f"PRE {res['oldPre']}→{res['oldVig']}, VIG {res['oldVig']}→{res['oldPre']}"
+                        )
+                    else:
+                        errors.append(f"Campos de atributos não encontrados na ficha {fid}")
+
+                    back_btn = page.locator("button[onclick='goHome()']")
+                    if back_btn.count() > 0 and back_btn.first.is_visible():
+                        back_btn.first.click()
+                        page.locator("#listArea").wait_for(state="visible", timeout=15000)
+                        page.wait_for_timeout(500)
+                    else:
+                        page.goto(ORDO_URL, wait_until="domcontentloaded", timeout=30000)
+                        page.locator("#listArea").wait_for(state="visible", timeout=15000)
+
+                except Exception as e:
+                    err = f"Erro na ficha {fid}: {e}"
+                    errors.append(err)
+                    log(f"  ✗ {err}")
+                    try:
+                        page.goto(ORDO_URL, wait_until="domcontentloaded", timeout=30000)
+                    except Exception:
+                        pass
+
+            on_progress(len(ficha_ids), len(ficha_ids), f"Concluído! {fixed}/{len(ficha_ids)} fichas corrigidas.")
+            log(f"\nCorreção online finalizada! {fixed} de {len(ficha_ids)} fichas atualizadas no Ordo Realitas.")
+            return {
+                "total": len(ficha_ids),
+                "fixed": fixed,
                 "errors": errors,
                 "cancelled": stop_event.is_set(),
             }

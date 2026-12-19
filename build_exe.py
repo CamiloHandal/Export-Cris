@@ -13,6 +13,10 @@ def main() -> None:
     if not driver_dir.exists():
         raise RuntimeError(f"Driver do Playwright não encontrado em: {driver_dir}")
 
+    ui_dir = project_dir / "offline_ui"
+    if not ui_dir.exists():
+        raise RuntimeError(f"Pasta offline_ui não encontrada em: {ui_dir}")
+
     cmd = [
         sys.executable,
         "-m",
@@ -25,6 +29,8 @@ def main() -> None:
         "Export-Cris",
         "--add-data",
         f"{driver_dir};playwright/driver",
+        "--add-data",
+        f"{ui_dir};offline_ui",
         "--hidden-import",
         "playwright.sync_api",
         str(project_dir / "main.py"),

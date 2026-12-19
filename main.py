@@ -1,10 +1,17 @@
 import os
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
-from ordo_importer import find_cris_json_files, run_import_to_ordo
+from offline_server import OfflineCrisServer
+from ordo_importer import (
+    find_cris_json_files,
+    fix_local_attributes,
+    run_fix_attributes_in_ordo,
+    run_import_to_ordo,
+)
 from scraper import parse_cris_links, run_export, run_export_from_links
 
 
@@ -19,10 +26,15 @@ class ExportCrisApp(tk.Tk):
         self.stop_event = threading.Event()
         self.worker_thread: threading.Thread | None = None
         self.last_output_dir: Path | None = None
+        self.offline_server: OfflineCrisServer | None = None
+        self.offline_url: str = ""
 
         default_dir = Path.home() / "Documents" / "Backup_CRIS"
         self.output_dir_var = tk.StringVar(value=str(default_dir))
         self.links_dir_var = tk.StringVar(value=str(default_dir))
+        self.offline_dir_var = tk.StringVar(value=str(default_dir))
+        self.fix_dir_var = tk.StringVar(value=str(default_dir))
+        self.offline_status_var = tk.StringVar(value="Servidor offline parado.")
         self.player_name_var = tk.StringVar(value="")
         self.links_count_var = tk.StringVar(value="Cole 1 ou mais links do C.R.I.S. acima (pode colar direto do WhatsApp).")
 
@@ -37,6 +49,7 @@ class ExportCrisApp(tk.Tk):
 
         self._build_ui()
         self._refresh_import_count()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_ui(self) -> None:
         bg = "#13141f"
@@ -90,9 +103,13 @@ class ExportCrisApp(tk.Tk):
         tab_export = tk.Frame(self.notebook, bg=bg)
         tab_links = tk.Frame(self.notebook, bg=bg)
         tab_import = tk.Frame(self.notebook, bg=bg)
+        tab_offline = tk.Frame(self.notebook, bg=bg)
+        tab_fix = tk.Frame(self.notebook, bg=bg)
         self.notebook.add(tab_export, text=" 1. Minha Conta ")
-        self.notebook.add(tab_links, text=" 2. Por Links Públicos ")
-        self.notebook.add(tab_import, text=" 3. Importar Ordo Realitas ")
+        self.notebook.add(tab_links, text=" 2. Por Links ")
+        self.notebook.add(tab_import, text=" 3. Ordo Realitas ")
+        self.notebook.add(tab_offline, text=" 4. Offline ")
+        self.notebook.add(tab_fix, text=" 5. Corrigir Atributos ")
 
         # ==================== TAB 1: EXPORTAR MINHA CONTA ====================
         info1 = tk.Frame(tab_export, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
@@ -446,6 +463,200 @@ class ExportCrisApp(tk.Tk):
         )
         self.cancel_btn_2.pack(side="right")
 
+        # ==================== TAB 4: C.R.I.S. OFFLINE ====================
+        info4 = tk.Frame(tab_offline, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
+        info4.pack(fill="x", padx=4, pady=(10, 10))
+        tk.Label(
+            info4,
+            text=(
+                "C.R.I.S. Offline (100% local, sem internet e sem login):\n"
+                "• Abre no seu navegador com o mesmo visual escuro, 3 colunas, pentagrama de atributos,\n"
+                "  barras de PV/PE/SAN/PD, perícias com rolagem de dados e as 5 abas editáveis.\n"
+                "• Carrega automaticamente todas as fichas do seu Backup_CRIS e salva direto no seu PC!"
+            ),
+            font=("Segoe UI", 10),
+            fg="#e5e7eb",
+            bg=card_bg,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=10)
+
+        off_frame = tk.Frame(tab_offline, bg=bg)
+        off_frame.pack(fill="x", padx=4, pady=(0, 8))
+        tk.Label(off_frame, text="Pasta das fichas (Backup_CRIS):", font=("Segoe UI", 10, "bold"), fg=fg, bg=bg).pack(
+            anchor="w"
+        )
+        row4 = tk.Frame(off_frame, bg=bg)
+        row4.pack(fill="x", pady=(4, 0))
+        tk.Entry(
+            row4,
+            textvariable=self.offline_dir_var,
+            font=("Segoe UI", 10),
+            bg=card_bg,
+            fg=fg,
+            insertbackground=fg,
+            relief="flat",
+            highlightbackground="#363a57",
+            highlightthickness=1,
+        ).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        tk.Button(
+            row4,
+            text="Escolher pasta...",
+            command=self._choose_offline_folder,
+            font=("Segoe UI", 10),
+            bg="#2b2e45",
+            fg=fg,
+            activebackground="#3b3f5e",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=12,
+            pady=5,
+            cursor="hand2",
+        ).pack(side="right")
+
+        tk.Label(
+            off_frame,
+            textvariable=self.offline_status_var,
+            font=("Segoe UI", 10),
+            fg="#86efac",
+            bg=bg,
+        ).pack(anchor="w", pady=(6, 0))
+
+        btns4 = tk.Frame(tab_offline, bg=bg)
+        btns4.pack(fill="x", padx=4, pady=(6, 6))
+        self.open_offline_btn = tk.Button(
+            btns4,
+            text="Abrir C.R.I.S. Offline no Navegador",
+            command=self._open_cris_offline,
+            font=("Segoe UI", 11, "bold"),
+            bg=accent,
+            fg="#ffffff",
+            activebackground="#6d28d9",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=18,
+            pady=8,
+            cursor="hand2",
+        )
+        self.open_offline_btn.pack(side="left")
+
+        self.stop_offline_btn = tk.Button(
+            btns4,
+            text="Parar Servidor",
+            command=self._stop_cris_offline,
+            font=("Segoe UI", 10),
+            bg="#3f2230",
+            fg="#fca5a5",
+            activebackground="#5c2b40",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=14,
+            pady=8,
+            state="disabled",
+            cursor="hand2",
+        )
+        self.stop_offline_btn.pack(side="right")
+
+        # ==================== TAB 5: CORRIGIR ATRIBUTOS ====================
+        info5 = tk.Frame(tab_fix, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
+        info5.pack(fill="x", padx=4, pady=(10, 10))
+        tk.Label(
+            info5,
+            text=(
+                "Correção de atributos invertidos (FOR ↔ AGI e PRE ↔ VIG):\n"
+                "• Use esta aba para corrigir fichas já convertidas/importadas antes desta atualização.\n"
+                "• Arquivos locais (JSONs do Ordo e C.R.I.S. Offline) são protegidos contra dupla inversão.\n"
+                "• Novas exportações e importações já saem na ordem correta automaticamente!"
+            ),
+            font=("Segoe UI", 10),
+            fg="#e5e7eb",
+            bg=card_bg,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=10)
+
+        fix_frame = tk.Frame(tab_fix, bg=bg)
+        fix_frame.pack(fill="x", padx=4, pady=(0, 10))
+        tk.Label(fix_frame, text="Pasta do Backup_CRIS:", font=("Segoe UI", 10, "bold"), fg=fg, bg=bg).pack(anchor="w")
+        row5 = tk.Frame(fix_frame, bg=bg)
+        row5.pack(fill="x", pady=(4, 0))
+        tk.Entry(
+            row5,
+            textvariable=self.fix_dir_var,
+            font=("Segoe UI", 10),
+            bg=card_bg,
+            fg=fg,
+            insertbackground=fg,
+            relief="flat",
+            highlightbackground="#363a57",
+            highlightthickness=1,
+        ).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        tk.Button(
+            row5,
+            text="Escolher pasta...",
+            command=self._choose_fix_folder,
+            font=("Segoe UI", 10),
+            bg="#2b2e45",
+            fg=fg,
+            activebackground="#3b3f5e",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=12,
+            pady=5,
+            cursor="hand2",
+        ).pack(side="right")
+
+        btns5 = tk.Frame(tab_fix, bg=bg)
+        btns5.pack(fill="x", padx=4, pady=(4, 6))
+        self.fix_local_btn = tk.Button(
+            btns5,
+            text="Corrigir Arquivos Locais",
+            command=self._start_fix_local,
+            font=("Segoe UI", 10, "bold"),
+            bg="#2b2e45",
+            fg="#ffffff",
+            activebackground="#3b3f5e",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=14,
+            pady=8,
+            cursor="hand2",
+        )
+        self.fix_local_btn.pack(side="left")
+
+        self.fix_ordo_btn = tk.Button(
+            btns5,
+            text="Corrigir no Ordo Realitas (Online)",
+            command=self._start_fix_ordo_online,
+            font=("Segoe UI", 10, "bold"),
+            bg=accent,
+            fg="#ffffff",
+            activebackground="#6d28d9",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=16,
+            pady=8,
+            cursor="hand2",
+        )
+        self.fix_ordo_btn.pack(side="left", padx=(10, 0))
+
+        self.cancel_btn_fix = tk.Button(
+            btns5,
+            text="Cancelar",
+            command=self._cancel_task,
+            font=("Segoe UI", 10),
+            bg="#3f2230",
+            fg="#fca5a5",
+            activebackground="#5c2b40",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=12,
+            pady=8,
+            state="disabled",
+            cursor="hand2",
+        )
+        self.cancel_btn_fix.pack(side="right")
+
         # ==================== SHARED PROGRESS & LOG ====================
         prog_frame = tk.Frame(self, bg=bg)
         prog_frame.pack(fill="x", padx=20, pady=(2, 6))
@@ -515,6 +726,43 @@ class ExportCrisApp(tk.Tk):
             self.import_dir_var.set(chosen)
             self._refresh_import_count()
 
+    def _choose_offline_folder(self) -> None:
+        chosen = filedialog.askdirectory(initialdir=self.offline_dir_var.get(), title="Escolha a pasta do Backup_CRIS")
+        if chosen:
+            self.offline_dir_var.set(chosen)
+            if self.offline_server:
+                self._stop_cris_offline()
+
+    def _open_cris_offline(self) -> None:
+        folder = Path(self.offline_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            if self.offline_server is None:
+                self.offline_server = OfflineCrisServer(folder)
+                self.offline_url = self.offline_server.start()
+                self._append_log(f"C.R.I.S. Offline iniciado em {self.offline_url} (pasta: {folder})")
+            self.offline_status_var.set(f"Rodando localmente em: {self.offline_url} (mantenha esta janela aberta)")
+            self.stop_offline_btn.configure(state="normal")
+            webbrowser.open(self.offline_url)
+        except Exception as e:
+            messagebox.showerror("Erro ao iniciar C.R.I.S. Offline", str(e))
+
+    def _stop_cris_offline(self) -> None:
+        if self.offline_server:
+            try:
+                self.offline_server.stop()
+            except Exception:
+                pass
+            self.offline_server = None
+            self.offline_url = ""
+            self.offline_status_var.set("Servidor offline parado.")
+            self.stop_offline_btn.configure(state="disabled")
+            self._append_log("Servidor C.R.I.S. Offline encerrado.")
+
+    def _on_close(self) -> None:
+        self._stop_cris_offline()
+        self.destroy()
+
     def _refresh_links_count(self) -> None:
         raw = self.links_text.get("1.0", "end")
         links = parse_cris_links(raw)
@@ -555,9 +803,12 @@ class ExportCrisApp(tk.Tk):
         self.start_links_btn.configure(state=state_idle)
         self.start_import_btn.configure(state=state_idle)
         self.convert_only_btn.configure(state=state_idle)
+        self.fix_local_btn.configure(state=state_idle)
+        self.fix_ordo_btn.configure(state=state_idle)
         self.cancel_btn_1.configure(state=state_run)
         self.cancel_btn_links.configure(state=state_run)
         self.cancel_btn_2.configure(state=state_run)
+        self.cancel_btn_fix.configure(state=state_run)
 
     def _clear_log(self) -> None:
         self.progress["value"] = 0
@@ -756,6 +1007,73 @@ class ExportCrisApp(tk.Tk):
         self.cancel_btn_1.configure(state="disabled")
         self.cancel_btn_links.configure(state="disabled")
         self.cancel_btn_2.configure(state="disabled")
+        self.cancel_btn_fix.configure(state="disabled")
+
+    # ---- Tab 5: Fix Swapped Attributes ----
+    def _choose_fix_folder(self) -> None:
+        chosen = filedialog.askdirectory(initialdir=self.fix_dir_var.get(), title="Escolha a pasta do Backup_CRIS")
+        if chosen:
+            self.fix_dir_var.set(chosen)
+
+    def _start_fix_local(self) -> None:
+        folder = Path(self.fix_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
+        self._clear_log()
+        self._append_log(f"Corrigindo atributos (FOR↔AGI e PRE↔VIG) nos arquivos locais em: {folder}")
+        res = fix_local_attributes(folder, log=self._append_log, force=False)
+        total_fixed = res["fixed_ordo"] + res["fixed_offline"]
+        self.progress["value"] = 100
+        self.status_var.set(f"Correção local concluída: {total_fixed} arquivo(s) corrigido(s).")
+        messagebox.showinfo(
+            "Correção Local Concluída",
+            f"Arquivos corrigidos:\n"
+            f"• JSONs do Ordo Realitas: {res['fixed_ordo']}\n"
+            f"• Fichas C.R.I.S. Offline: {res['fixed_offline']}\n"
+            f"• Já estavam corretos (pulados): {res['skipped']}",
+        )
+
+    def _start_fix_ordo_online(self) -> None:
+        if not messagebox.askyesno(
+            "Confirmar correção no Ordo Realitas",
+            "Isso vai abrir o Ordo Realitas e inverter FOR↔AGI e PRE↔VIG em TODAS as fichas da conta logada.\n\n"
+            "Execute apenas 1 vez por conta (se rodar 2 vezes, os atributos voltam a inverter!).\n\n"
+            "Deseja continuar?",
+        ):
+            return
+
+        self.stop_event.clear()
+        self._set_running_state(True)
+        self._clear_log()
+        self.worker_thread = threading.Thread(target=self._run_fix_ordo_worker, daemon=True)
+        self.worker_thread.start()
+
+    def _run_fix_ordo_worker(self) -> None:
+        try:
+            res = run_fix_attributes_in_ordo(
+                log=self._append_log,
+                on_progress=self._update_progress,
+                stop_event=self.stop_event,
+            )
+            self.after(0, lambda: self._on_fix_ordo_finished(res, None))
+        except Exception as e:
+            self._append_log(f"\nERRO: {e}")
+            self.after(0, lambda: self._on_fix_ordo_finished(None, str(e)))
+
+    def _on_fix_ordo_finished(self, res: dict | None, error: str | None) -> None:
+        self._set_running_state(False)
+        if error:
+            self.status_var.set("Erro ao corrigir atributos online.")
+            messagebox.showerror("Erro", error)
+            return
+        if not res:
+            return
+        if res.get("cancelled"):
+            self.status_var.set("Correção cancelada.")
+            return
+        messagebox.showinfo(
+            "Correção Concluída",
+            f"Fichas corrigidas no Ordo Realitas: {res.get('fixed', 0)} de {res.get('total', 0)}\n"
+            f"Erros: {len(res.get('errors', []))}",
+        )
 
     def _open_backup_folder(self) -> None:
         target = self.last_output_dir or Path(self.output_dir_var.get())
