@@ -21,8 +21,13 @@ Programa simples para exportar automaticamente todas as fichas da sua conta do *
 2. Cole 1 ou vários links de fichas públicas do C.R.I.S. (um por linha ou colados direto do WhatsApp).
 3. Clique em **Exportar Links** — não precisa nem fazer login!
 
-### Aba 3 — Importar para o Ordo Realitas
-1. Abra a aba **3. Ordo Realitas**.
+### Aba 3 — Importar para o FichasOP (`fichasop.com`)
+1. Abra a aba **3. FichasOP** e confirme a pasta do backup do C.R.I.S. (ou a pasta de um jogador).
+2. Clique em **Importar no FichasOP** e faça login na sua conta na janela do navegador que abrir.
+3. O programa cria e preenche automaticamente cada ficha no FichasOP (foto, origem, classe, atributos, PV/PD/SAN/PE, proficiências, perícias, ataques, inventário, habilidades, rituais e história/anotações)!
+
+### Aba 4 — Importar para o Ordo Realitas
+1. Abra a aba **4. Ordo Realitas**.
 2. Confirme a pasta do backup (ou a pasta de um jogador específico).
 3. Clique em **Importar no Ordo Realitas** e faça login com Google no site que abrir.
 4. O programa converte cada ficha (atributos, PV/PD/PE/SAN, perícias, ataques, habilidades, rituais, inventário, descrição e retrato) e cria automaticamente na sua conta!

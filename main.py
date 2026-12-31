@@ -5,6 +5,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from fichasop_importer import run_import_to_fichasop
 from offline_server import OfflineCrisServer
 from ordo_importer import (
     find_cris_json_files,
@@ -18,9 +19,9 @@ from scraper import parse_cris_links, run_export, run_export_from_links
 class ExportCrisApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Export-CRIS — Backup e Migração para Ordo Realitas")
-        self.geometry("760x660")
-        self.minsize(680, 600)
+        self.title("Export-CRIS — Backup e Migração (FichasOP / Ordo Realitas)")
+        self.geometry("820x660")
+        self.minsize(740, 600)
         self.configure(bg="#13141f")
 
         self.stop_event = threading.Event()
@@ -40,6 +41,8 @@ class ExportCrisApp(tk.Tk):
 
         self.import_dir_var = tk.StringVar(value=str(default_dir))
         self.import_count_var = tk.StringVar(value="")
+        self.fop_dir_var = tk.StringVar(value=str(default_dir))
+        self.fop_count_var = tk.StringVar(value="")
 
         self.save_pdf_var = tk.BooleanVar(value=True)
         self.save_json_var = tk.BooleanVar(value=True)
@@ -102,14 +105,16 @@ class ExportCrisApp(tk.Tk):
 
         tab_export = tk.Frame(self.notebook, bg=bg)
         tab_links = tk.Frame(self.notebook, bg=bg)
+        tab_fop = tk.Frame(self.notebook, bg=bg)
         tab_import = tk.Frame(self.notebook, bg=bg)
         tab_offline = tk.Frame(self.notebook, bg=bg)
         tab_fix = tk.Frame(self.notebook, bg=bg)
         self.notebook.add(tab_export, text=" 1. Minha Conta ")
         self.notebook.add(tab_links, text=" 2. Por Links ")
-        self.notebook.add(tab_import, text=" 3. Ordo Realitas ")
-        self.notebook.add(tab_offline, text=" 4. Offline ")
-        self.notebook.add(tab_fix, text=" 5. Corrigir Atributos ")
+        self.notebook.add(tab_fop, text=" 3. FichasOP ")
+        self.notebook.add(tab_import, text=" 4. Ordo Realitas ")
+        self.notebook.add(tab_offline, text=" 5. Offline ")
+        self.notebook.add(tab_fix, text=" 6. Corrigir ")
 
         # ==================== TAB 1: EXPORTAR MINHA CONTA ====================
         info1 = tk.Frame(tab_export, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
@@ -352,6 +357,101 @@ class ExportCrisApp(tk.Tk):
             cursor="hand2",
         )
         self.open_links_folder_btn.pack(side="right")
+
+        # ==================== TAB 3: IMPORTAR PARA FICHASOP ====================
+        info_fop = tk.Frame(tab_fop, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
+        info_fop.pack(fill="x", padx=4, pady=(10, 10))
+        tk.Label(
+            info_fop,
+            text=(
+                "Como importar para o FichasOP (fichasop.com):\n"
+                "1. Selecione a pasta do backup do C.R.I.S. (ou a pasta de um jogador específico).\n"
+                "2. Clique em \"Importar no FichasOP\" e faça login na sua conta na janela que abrir.\n"
+                "3. O programa cria cada ficha (foto, atributos, PV/PD/SAN/PE, perícias, ataques, itens,\n"
+                "   habilidades, rituais e história/anotações) automaticamente no FichasOP!"
+            ),
+            font=("Segoe UI", 10),
+            fg="#e5e7eb",
+            bg=card_bg,
+            justify="left",
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=10)
+
+        fop_frame = tk.Frame(tab_fop, bg=bg)
+        fop_frame.pack(fill="x", padx=4, pady=(0, 8))
+        tk.Label(fop_frame, text="Pasta do Backup do C.R.I.S.:", font=("Segoe UI", 10, "bold"), fg=fg, bg=bg).pack(
+            anchor="w"
+        )
+        row_fop = tk.Frame(fop_frame, bg=bg)
+        row_fop.pack(fill="x", pady=(4, 0))
+        tk.Entry(
+            row_fop,
+            textvariable=self.fop_dir_var,
+            font=("Segoe UI", 10),
+            bg=card_bg,
+            fg=fg,
+            insertbackground=fg,
+            relief="flat",
+            highlightbackground="#363a57",
+            highlightthickness=1,
+        ).pack(side="left", fill="x", expand=True, ipady=6, padx=(0, 8))
+        tk.Button(
+            row_fop,
+            text="Escolher pasta...",
+            command=self._choose_fop_folder,
+            font=("Segoe UI", 10),
+            bg="#2b2e45",
+            fg=fg,
+            activebackground="#3b3f5e",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=12,
+            pady=5,
+            cursor="hand2",
+        ).pack(side="right")
+
+        tk.Label(
+            fop_frame,
+            textvariable=self.fop_count_var,
+            font=("Segoe UI", 10),
+            fg="#a78bfa",
+            bg=bg,
+        ).pack(anchor="w", pady=(6, 0))
+
+        btns_fop = tk.Frame(tab_fop, bg=bg)
+        btns_fop.pack(fill="x", padx=4, pady=(6, 6))
+        self.start_fop_btn = tk.Button(
+            btns_fop,
+            text="Importar no FichasOP",
+            command=self._start_fop_import,
+            font=("Segoe UI", 11, "bold"),
+            bg=accent,
+            fg="#ffffff",
+            activebackground="#6d28d9",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=18,
+            pady=8,
+            cursor="hand2",
+        )
+        self.start_fop_btn.pack(side="left")
+
+        self.cancel_btn_fop = tk.Button(
+            btns_fop,
+            text="Cancelar",
+            command=self._cancel_task,
+            font=("Segoe UI", 10),
+            bg="#3f2230",
+            fg="#fca5a5",
+            activebackground="#5c2b40",
+            activeforeground="#ffffff",
+            relief="flat",
+            padx=14,
+            pady=8,
+            state="disabled",
+            cursor="hand2",
+        )
+        self.cancel_btn_fop.pack(side="right")
 
         # ==================== TAB 3: IMPORTAR PARA ORDO REALITAS ====================
         info2 = tk.Frame(tab_import, bg=card_bg, highlightbackground="#2d3047", highlightthickness=1)
@@ -712,7 +812,10 @@ class ExportCrisApp(tk.Tk):
         if chosen:
             self.output_dir_var.set(chosen)
             self.links_dir_var.set(chosen)
+            self.fop_dir_var.set(chosen)
             self.import_dir_var.set(chosen)
+            self.offline_dir_var.set(chosen)
+            self.fix_dir_var.set(chosen)
             self._refresh_import_count()
 
     def _choose_links_folder(self) -> None:
@@ -724,6 +827,12 @@ class ExportCrisApp(tk.Tk):
         chosen = filedialog.askdirectory(initialdir=self.import_dir_var.get(), title="Escolha a pasta do Backup_CRIS")
         if chosen:
             self.import_dir_var.set(chosen)
+            self._refresh_import_count()
+
+    def _choose_fop_folder(self) -> None:
+        chosen = filedialog.askdirectory(initialdir=self.fop_dir_var.get(), title="Escolha a pasta do Backup_CRIS")
+        if chosen:
+            self.fop_dir_var.set(chosen)
             self._refresh_import_count()
 
     def _choose_offline_folder(self) -> None:
@@ -779,6 +888,13 @@ class ExportCrisApp(tk.Tk):
         else:
             self.import_count_var.set("Nenhuma ficha (*_dados.json) encontrada nesta pasta ainda.")
 
+        fop_folder = Path(self.fop_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
+        fop_files = find_cris_json_files(fop_folder)
+        if fop_files:
+            self.fop_count_var.set(f"Fichas encontradas prontas para importar: {len(fop_files)}")
+        else:
+            self.fop_count_var.set("Nenhuma ficha (*_dados.json) encontrada nesta pasta ainda.")
+
     def _append_log(self, msg: str) -> None:
         def _do() -> None:
             self.log_box.configure(state="normal")
@@ -801,12 +917,14 @@ class ExportCrisApp(tk.Tk):
         state_run = "normal" if running else "disabled"
         self.start_export_btn.configure(state=state_idle)
         self.start_links_btn.configure(state=state_idle)
+        self.start_fop_btn.configure(state=state_idle)
         self.start_import_btn.configure(state=state_idle)
         self.convert_only_btn.configure(state=state_idle)
         self.fix_local_btn.configure(state=state_idle)
         self.fix_ordo_btn.configure(state=state_idle)
         self.cancel_btn_1.configure(state=state_run)
         self.cancel_btn_links.configure(state=state_run)
+        self.cancel_btn_fop.configure(state=state_run)
         self.cancel_btn_2.configure(state=state_run)
         self.cancel_btn_fix.configure(state=state_run)
 
@@ -902,7 +1020,9 @@ class ExportCrisApp(tk.Tk):
         self._set_running_state(False)
         if result and result.get("target_dir"):
             self.last_output_dir = Path(result["target_dir"])
-        self.import_dir_var.set(str(self.last_output_dir or self.output_dir_var.get()))
+        target_str = str(self.last_output_dir or self.output_dir_var.get())
+        self.import_dir_var.set(target_str)
+        self.fop_dir_var.set(target_str)
         self._refresh_import_count()
 
         if error:
@@ -1006,8 +1126,60 @@ class ExportCrisApp(tk.Tk):
         self.status_var.set("Cancelando...")
         self.cancel_btn_1.configure(state="disabled")
         self.cancel_btn_links.configure(state="disabled")
+        self.cancel_btn_fop.configure(state="disabled")
         self.cancel_btn_2.configure(state="disabled")
         self.cancel_btn_fix.configure(state="disabled")
+
+    # ---- Tab 3: FichasOP Import ----
+    def _start_fop_import(self) -> None:
+        fop_dir = Path(self.fop_dir_var.get().strip() or (Path.home() / "Documents" / "Backup_CRIS"))
+        files = find_cris_json_files(fop_dir)
+        if not files:
+            messagebox.showwarning(
+                "Nenhuma ficha encontrada",
+                f"Não encontrei arquivos '*_dados.json' em:\n{fop_dir}\n\nExporte suas fichas do C.R.I.S. primeiro (com JSON marcado).",
+            )
+            return
+
+        self.last_output_dir = fop_dir
+        self.stop_event.clear()
+        self._set_running_state(True)
+        self._clear_log()
+
+        self.worker_thread = threading.Thread(target=self._run_fop_worker, args=(fop_dir,), daemon=True)
+        self.worker_thread.start()
+
+    def _run_fop_worker(self, fop_dir: Path) -> None:
+        try:
+            result = run_import_to_fichasop(
+                backup_dir=fop_dir,
+                log=self._append_log,
+                on_progress=self._update_progress,
+                stop_event=self.stop_event,
+            )
+            self.after(0, lambda: self._on_fop_finished(result, None))
+        except Exception as e:
+            self._append_log(f"\nERRO: {e}")
+            self.after(0, lambda: self._on_fop_finished(None, str(e)))
+
+    def _on_fop_finished(self, result: dict | None, error: str | None) -> None:
+        self._set_running_state(False)
+        if error:
+            self.status_var.set("Ocorreu um erro durante a importação no FichasOP.")
+            messagebox.showerror("Erro na importação", error)
+            return
+        if not result:
+            return
+        if result.get("cancelled"):
+            self.status_var.set("Importação no FichasOP cancelada.")
+            return
+        imp = result.get("imported", 0)
+        total = result.get("total", 0)
+        errs = len(result.get("errors", []))
+        msg = f"Importação concluída!\n\nFichas importadas no FichasOP: {imp} de {total}"
+        if errs:
+            msg += f"\nAvisos/erros: {errs}"
+        messagebox.showinfo("FichasOP — Importação Concluída", msg)
 
     # ---- Tab 5: Fix Swapped Attributes ----
     def _choose_fix_folder(self) -> None:
