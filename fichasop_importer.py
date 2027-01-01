@@ -30,6 +30,41 @@ CRIS_TO_FICHASOP_SKILL = {
     "Ciências": "Ciência",
 }
 
+# FichasOP skill display name -> API key for PATCH /fichas/{token}/pericias
+FICHASOP_SKILL_TO_KEY = {
+    "Acrobacias": "acrobatics",
+    "Acrobacia": "acrobatics",
+    "Adestramento": "animal_handling",
+    "Artes": "arts",
+    "Atletismo": "athletics",
+    "Atualidades": "current_affairs",
+    "Ciência": "science",
+    "Ciências": "science",
+    "Crime": "crime",
+    "Diplomacia": "diplomacy",
+    "Enganação": "deception",
+    "Fortitude": "fortitude",
+    "Furtividade": "stealth",
+    "Iniciativa": "initiative",
+    "Intimidação": "intimidation",
+    "Intuição": "insight",
+    "Investigação": "investigation",
+    "Luta": "fighting",
+    "Medicina": "medicine",
+    "Ocultismo": "occultism",
+    "Percepção": "perception",
+    "Pilotagem": "piloting",
+    "Pontaria": "aim",
+    "Profissão": "profession",
+    "Reflexos": "reflexes",
+    "Religião": "religion",
+    "Sobrevivência": "survival",
+    "Tática": "tactics",
+    "Tecnologias": "technology",
+    "Tecnologia": "technology",
+    "Vontade": "willpower",
+}
+
 CAT_TO_NUM = {
     "0": "0",
     "I": "1",
@@ -441,6 +476,513 @@ def _set_attribute_value(page: Page, input_selector: str, attr_label: str, targe
         pass
 
 
+def _api_patch_skills(page: Page, sheet_token: str, trained_skills: List[Any]) -> bool:
+    """Update all trained skills in ONE single PATCH /fichas/{token}/pericias request."""
+    payload: Dict[str, Any] = {}
+    for sk_name, vals in trained_skills:
+        fop_name = CRIS_TO_FICHASOP_SKILL.get(sk_name, sk_name)
+        key = FICHASOP_SKILL_TO_KEY.get(fop_name) or FICHASOP_SKILL_TO_KEY.get(sk_name)
+        if not key:
+            continue
+        grau = int(TRAIN_TO_GRAU.get(str(vals.get("g", "0")), "0"))
+        raw_b = re.sub(r"[^0-9-]", "", str(vals.get("b", "0")))
+        extra = int(raw_b) if raw_b and raw_b != "-" else 0
+        if grau > 0:
+            payload[f"{key}_training"] = grau
+        if extra != 0:
+            payload[f"{key}_extra"] = extra
+
+    if not payload:
+        return True
+    try:
+        status = page.evaluate(
+            """async ({ tok, body }) => {
+                const m = document.cookie.match(/(?:^|;\\s*)XSRF-TOKEN=([^;]+)/);
+                const xsrf = m ? decodeURIComponent(m[1]) : '';
+                const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                const res = await fetch(`/fichas/${tok}/pericias`, {
+                    method: 'PATCH',
+                    credentials: 'same-origin',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/plain, */*',
+                        'X-XSRF-TOKEN': xsrf,
+                        'X-CSRF-TOKEN': meta,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    body: JSON.stringify(body),
+                });
+                return res.status;
+            }""",
+            {"tok": sheet_token, "body": payload},
+        )
+        return 200 <= int(status) < 300
+    except Exception:
+        return False
+
+
+def _api_import_weapons(page: Page, sheet_token: str, weapons: List[Dict[str, Any]]) -> int:
+    """Fast batched import of weapons (Compêndio GET + direct POST /inventario/armas)."""
+    prepared = [
+        {
+            "clean": _clean_catalog_query(w["name"]),
+            "name": w["name"][:120],
+            "description": (w.get("details") or "")[:2000],
+            "damage": (w.get("damage") or "")[:60],
+            "type": (w.get("damage_type") or "")[:60],
+            "attack": (w.get("attack_skill") or "")[:60],
+            "range": (w.get("range") or "")[:60],
+            "crit": (w.get("crit_mult") or "")[:20],
+            "crit_margin": (w.get("crit_margin") or "")[:20],
+        }
+        for w in weapons
+    ]
+    return int(
+        page.evaluate(
+            """async ({ tok, items }) => {
+                const headers = () => {
+                    const m = document.cookie.match(/(?:^|;\\s*)XSRF-TOKEN=([^;]+)/);
+                    const xsrf = m ? decodeURIComponent(m[1]) : '';
+                    const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    return {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/plain, */*',
+                        'X-XSRF-TOKEN': xsrf,
+                        'X-CSRF-TOKEN': meta,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    };
+                };
+                const postOne = async (w) => {
+                    let body = {
+                        token: tok,
+                        name: w.name,
+                        description: w.description,
+                        photo_url: '',
+                        weight: '',
+                        prestige_category: '',
+                        icon: '',
+                        ammo_kind: '',
+                        ammo_heavy: '0',
+                        type: w.type,
+                        attack: w.attack,
+                        range: w.range,
+                        damage: w.damage,
+                        crit: w.crit,
+                        crit_margin: w.crit_margin,
+                    };
+                    if (w.clean.length >= 2) {
+                        try {
+                            const r = await fetch(`/fichas/${tok}/compendio/equipamentos/armas?q=${encodeURIComponent(w.clean)}&page=1&per_page=10`, {
+                                credentials: 'same-origin',
+                                headers: { Accept: 'application/json' },
+                            });
+                            if (r.ok) {
+                                const j = await r.json();
+                                const hit = (j.items || []).find(x => (x.title || '').trim().toLowerCase() === w.clean.toLowerCase());
+                                if (hit && hit.content_id) {
+                                    const rd = await fetch(`/fichas/${tok}/compendio/equipamentos/armas/${hit.content_id}`, {
+                                        credentials: 'same-origin',
+                                        headers: { Accept: 'application/json' },
+                                    });
+                                    if (rd.ok) {
+                                        const jd = await rd.json();
+                                        const f = jd?.draft?.fields;
+                                        if (f) {
+                                            body = {
+                                                ...body,
+                                                ...f,
+                                                token: tok,
+                                                icon: jd?.draft?.icon || '',
+                                                catalog_ref: hit.content_id,
+                                                attack: f.attack || w.attack,
+                                                crit: f.crit || w.crit,
+                                                crit_margin: f.crit_margin || w.crit_margin,
+                                                damage: f.damage || w.damage,
+                                            };
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                    }
+                    let res = await fetch(`/fichas/${tok}/inventario/armas`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: headers(),
+                        body: JSON.stringify(body),
+                    });
+                    if (!res.ok) {
+                        await new Promise(r => setTimeout(r, 250));
+                        res = await fetch(`/fichas/${tok}/inventario/armas`, {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: headers(),
+                            body: JSON.stringify(body),
+                        });
+                    }
+                    return res.ok ? 1 : 0;
+                };
+                let ok = 0;
+                for (let i = 0; i < items.length; i += 4) {
+                    const chunk = await Promise.all(items.slice(i, i + 4).map(postOne));
+                    ok += chunk.reduce((a, b) => a + b, 0);
+                }
+                return ok;
+            }""",
+            {"tok": sheet_token, "items": prepared},
+        )
+    )
+
+
+def _api_import_inventory(page: Page, sheet_token: str, inventory: List[Dict[str, Any]]) -> int:
+    """Fast batched import of inventory items via direct POST /inventario/itens."""
+    prepared = [
+        {
+            "token": sheet_token,
+            "name": it["n"][:120],
+            "description": (it.get("d") or "")[:2000],
+            "photo_url": "",
+            "weight": str(it.get("esp", 1)),
+            "prestige_category": CAT_TO_NUM.get(str(it.get("cat", "0")).upper(), "0"),
+            "item_group": "",
+            "icon": "",
+            "ammo_kind": "",
+            "ammo_heavy": "0",
+        }
+        for it in inventory
+    ]
+    return int(
+        page.evaluate(
+            """async ({ tok, items }) => {
+                const headers = () => {
+                    const m = document.cookie.match(/(?:^|;\\s*)XSRF-TOKEN=([^;]+)/);
+                    const xsrf = m ? decodeURIComponent(m[1]) : '';
+                    const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    return {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/plain, */*',
+                        'X-XSRF-TOKEN': xsrf,
+                        'X-CSRF-TOKEN': meta,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    };
+                };
+                let ok = 0;
+                const errs = [];
+                for (const body of items) {
+                    let res = await fetch(`/fichas/${tok}/inventario/itens`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: headers(),
+                        body: JSON.stringify(body),
+                    });
+                    if (!res.ok) {
+                        await new Promise(r => setTimeout(r, 200));
+                        res = await fetch(`/fichas/${tok}/inventario/itens`, {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: headers(),
+                            body: JSON.stringify(body),
+                        });
+                    }
+                    if (res.ok) ok += 1;
+                    else errs.push(`${body.name}: ${res.status} ${(await res.text()).slice(0, 120)}`);
+                }
+                if (errs.length) console.warn('INVENTORY_API_ERRS:', errs);
+                return ok;
+            }""",
+            {"tok": sheet_token, "items": prepared},
+        )
+    )
+
+
+def _api_import_abilities(page: Page, sheet_token: str, abilities: List[Dict[str, Any]]) -> int:
+    """Fast batched import of abilities & paranormal powers (Compêndio official w/ modifiers + homebrew custom)."""
+    prepared = []
+    for h in abilities:
+        clean_q = _clean_catalog_query(h["n"]).rstrip(".")
+        desc_text = (h.get("d") or "").strip() or h["n"]
+        first_line = desc_text.splitlines()[0].strip().upper() if desc_text.splitlines() else ""
+        el_map = {
+            "SANGUE": "Sangue",
+            "MORTE": "Morte",
+            "ENERGIA": "Energia",
+            "CONHECIMENTO": "Conhecimento",
+            "MEDO": "Medo",
+        }
+        prepared.append({
+            "clean": clean_q,
+            "name": h["n"][:120],
+            "description": desc_text[:3000],
+            "element": el_map.get(first_line, ""),
+        })
+
+    return int(
+        page.evaluate(
+            """async ({ tok, items }) => {
+                const headers = () => {
+                    const m = document.cookie.match(/(?:^|;\\s*)XSRF-TOKEN=([^;]+)/);
+                    const xsrf = m ? decodeURIComponent(m[1]) : '';
+                    const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    return {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/plain, */*',
+                        'X-XSRF-TOKEN': xsrf,
+                        'X-CSRF-TOKEN': meta,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    };
+                };
+                // Collect already auto-granted abilities/powers from initial Inertia props to prevent duplicates
+                const existing = new Set();
+                try {
+                    const sc = document.querySelector('script[data-page]');
+                    if (sc) {
+                        const p = JSON.parse(sc.textContent || '{}')?.props || {};
+                        for (const arr of [p.habilidades, p.poderes]) {
+                            if (Array.isArray(arr)) {
+                                for (const x of arr) {
+                                    if (x?.name) existing.add(String(x.name).trim().toLowerCase());
+                                }
+                            }
+                        }
+                    }
+                } catch (_) {}
+
+                const todo = [];
+                for (const it of items) {
+                    const norm = it.clean.toLowerCase();
+                    if (norm.length >= 4 && existing.has(norm)) continue;
+                    existing.add(norm);
+                    todo.push(it);
+                }
+
+                const postOne = async (it) => {
+                    // 1. Try official Compêndio (preserves automatic modifiers!)
+                    if (it.clean.length >= 2) {
+                        try {
+                            const r = await fetch(`/fichas/${tok}/compendio/caracteristicas/habilidades?q=${encodeURIComponent(it.clean)}&page=1&per_page=10`, {
+                                credentials: 'same-origin',
+                                headers: { Accept: 'application/json' },
+                            });
+                            if (r.ok) {
+                                const j = await r.json();
+                                const hit = (j.items || []).find(x => (x.title || '').trim().toLowerCase() === it.clean.toLowerCase());
+                                if (hit && hit.content_id) {
+                                    const rd = await fetch(`/fichas/${tok}/compendio/caracteristicas/habilidades/${hit.content_id}`, {
+                                        credentials: 'same-origin',
+                                        headers: { Accept: 'application/json' },
+                                    });
+                                    if (rd.ok) {
+                                        const jd = await rd.json();
+                                        const draft = jd?.draft;
+                                        if (draft?.fields) {
+                                            const isPower = draft.target === 'powers';
+                                            const endpoint = isPower
+                                                ? `/fichas/${tok}/poderes`
+                                                : `/fichas/${tok}/habilidades`;
+                                            const fields = { ...draft.fields };
+                                            if (isPower) delete fields.kind;
+                                            const body = {
+                                                ...fields,
+                                                token: tok,
+                                                catalog_ref: hit.content_id,
+                                                confirm_clamp: true,
+                                            };
+                                            const pr = await fetch(endpoint, {
+                                                method: 'POST',
+                                                credentials: 'same-origin',
+                                                headers: headers(),
+                                                body: JSON.stringify(body),
+                                            });
+                                            if (pr.ok) return { ok: 1 };
+                                            // Retry without confirm_clamp or fallback to habilidades
+                                            const txt = await pr.text();
+                                            const body2 = { ...fields, token: tok, catalog_ref: hit.content_id };
+                                            const pr2 = await fetch(endpoint, {
+                                                method: 'POST',
+                                                credentials: 'same-origin',
+                                                headers: headers(),
+                                                body: JSON.stringify(body2),
+                                            });
+                                            if (pr2.ok) return { ok: 1 };
+                                            return { ok: 0, err: `${it.clean} -> ${endpoint} ${pr.status}: ${txt.slice(0, 140)}` };
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                    }
+
+                    // 2. Homebrew / custom fallback (direct POST)
+                    if (it.element) {
+                        const pr = await fetch(`/fichas/${tok}/poderes`, {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: headers(),
+                            body: JSON.stringify({
+                                token: tok,
+                                name: it.name,
+                                description: it.description,
+                                element: it.element === 'Medo' ? null : it.element,
+                            }),
+                        });
+                        if (pr.ok) return { ok: 1 };
+                    }
+                    const res = await fetch(`/fichas/${tok}/habilidades`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: headers(),
+                        body: JSON.stringify({
+                            token: tok,
+                            name: it.name,
+                            description: it.description,
+                            kind: 'custom',
+                        }),
+                    });
+                    return { ok: res.ok ? 1 : 0, err: res.ok ? '' : `${it.name} -> custom ${res.status}` };
+                };
+
+                let ok = 0;
+                const errs = [];
+                for (let i = 0; i < todo.length; i += 3) {
+                    const chunk = await Promise.all(todo.slice(i, i + 3).map(postOne));
+                    for (const c of chunk) {
+                        ok += c.ok;
+                        if (c.err) errs.push(c.err);
+                    }
+                }
+                if (errs.length) console.warn('ABILITY_API_ERRS:', errs);
+                return { ok, errs };
+            }""",
+            {"tok": sheet_token, "items": prepared},
+        )["ok"]
+    )
+
+
+def _api_import_rituals(page: Page, sheet_token: str, rituals: List[Dict[str, Any]]) -> int:
+    """Fast batched import of rituals (Compêndio official w/ symbols + homebrew custom)."""
+    prepared = []
+    for r in rituals:
+        details = _parse_ritual_details(r)
+        prepared.append({
+            "clean": _clean_catalog_query(r["n"]),
+            "fallback": {
+                "token": sheet_token,
+                "name": r["n"][:120],
+                "circle": details["circle"][:40],
+                "casting": details["casting"][:60],
+                "range": details["range"][:60],
+                "target": details["target"][:80],
+                "duration": details["duration"][:60],
+                "resistance": details["resistance"][:80],
+                "element": r.get("el") or "",
+                "damage": "",
+                "damage2": "",
+                "damage3": "",
+                "effect": details["effect"][:3000],
+                "discente_pe": details["discente_pe"],
+                "discente_requires": "",
+                "discente_effect": details["discente_effect"][:1500],
+                "verdadeiro_pe": details["verdadeiro_pe"],
+                "verdadeiro_requires": "",
+                "verdadeiro_effect": details["verdadeiro_effect"][:1500],
+                "photo_url": "",
+            },
+        })
+
+    return int(
+        page.evaluate(
+            """async ({ tok, items }) => {
+                const headers = () => {
+                    const m = document.cookie.match(/(?:^|;\\s*)XSRF-TOKEN=([^;]+)/);
+                    const xsrf = m ? decodeURIComponent(m[1]) : '';
+                    const meta = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+                    return {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json, text/plain, */*',
+                        'X-XSRF-TOKEN': xsrf,
+                        'X-CSRF-TOKEN': meta,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    };
+                };
+                const postOne = async (it) => {
+                    if (it.clean.length >= 2) {
+                        try {
+                            const r = await fetch(`/fichas/${tok}/compendio/rituais?q=${encodeURIComponent(it.clean)}&page=1&per_page=10`, {
+                                credentials: 'same-origin',
+                                headers: { Accept: 'application/json' },
+                            });
+                            if (r.ok) {
+                                const j = await r.json();
+                                const hit = (j.items || []).find(x => (x.title || '').trim().toLowerCase() === it.clean.toLowerCase());
+                                if (hit && hit.content_id) {
+                                    const rd = await fetch(`/fichas/${tok}/compendio/rituais/${hit.content_id}`, {
+                                        credentials: 'same-origin',
+                                        headers: { Accept: 'application/json' },
+                                    });
+                                    if (rd.ok) {
+                                        const jd = await rd.json();
+                                        const f = jd?.draft?.fields;
+                                        if (f) {
+                                            let pr = await fetch(`/fichas/${tok}/rituais`, {
+                                                method: 'POST',
+                                                credentials: 'same-origin',
+                                                headers: headers(),
+                                                body: JSON.stringify({
+                                                    ...f,
+                                                    token: tok,
+                                                    catalog_ref: hit.content_id,
+                                                }),
+                                            });
+                                            if (!pr.ok) {
+                                                await new Promise(r => setTimeout(r, 250));
+                                                pr = await fetch(`/fichas/${tok}/rituais`, {
+                                                    method: 'POST',
+                                                    credentials: 'same-origin',
+                                                    headers: headers(),
+                                                    body: JSON.stringify({
+                                                        ...f,
+                                                        token: tok,
+                                                        catalog_ref: hit.content_id,
+                                                    }),
+                                                });
+                                            }
+                                            if (pr.ok) return 1;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (_) {}
+                    }
+                    let res = await fetch(`/fichas/${tok}/rituais`, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: headers(),
+                        body: JSON.stringify(it.fallback),
+                    });
+                    if (!res.ok) {
+                        await new Promise(r => setTimeout(r, 250));
+                        res = await fetch(`/fichas/${tok}/rituais`, {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: headers(),
+                            body: JSON.stringify(it.fallback),
+                        });
+                    }
+                    return res.ok ? 1 : 0;
+                };
+
+                let ok = 0;
+                for (let i = 0; i < items.length; i += 3) {
+                    const chunk = await Promise.all(items.slice(i, i + 3).map(postOne));
+                    ok += chunk.reduce((a, b) => a + b, 0);
+                }
+                return ok;
+            }""",
+            {"tok": sheet_token, "items": prepared},
+        )
+    )
+
+
 def _dismiss_initial_overlays(page: Page, max_rounds: int = 12) -> None:
     """Close onboarding tour (nextstep-overlay) and the post-creation progression wizard immediately via 'Fechar'."""
     try:
@@ -451,8 +993,9 @@ def _dismiss_initial_overlays(page: Page, max_rounds: int = 12) -> None:
     close_first_re = re.compile(r"^\s*(Fechar|Fechar assistente|Sair|Dispensar|Pular tudo|Pular tour|Pular|×|✕)\s*$", re.I)
     confirm_close_re = re.compile(r"Fechar|Confirmar|Sair|Dispensar|Sim|Continuar|Pular", re.I)
 
-    for _ in range(max_rounds):
-        page.wait_for_timeout(350)
+    for r_idx in range(max_rounds):
+        if r_idx > 0:
+            page.wait_for_timeout(200)
         dismissed_any = False
 
         # 1. Standalone floating tour button ("Pular")
@@ -522,7 +1065,7 @@ def _try_add_from_library(page: Page, trigger_label: str, raw_name: str) -> bool
 
         add_btn.scroll_into_view_if_needed(timeout=3000)
         add_btn.click(timeout=4000)
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(150)
 
         lib_btn = page.get_by_role("button", name=re.compile(r"Escolher na biblioteca", re.I)).first
         if lib_btn.count() == 0 or not lib_btn.is_visible():
@@ -532,7 +1075,7 @@ def _try_add_from_library(page: Page, trigger_label: str, raw_name: str) -> bool
         lib_btn.click(timeout=4000)
         dlg = page.locator("[role='dialog']").last
         dlg.wait_for(state="visible", timeout=5000)
-        page.wait_for_timeout(450)
+        page.wait_for_timeout(200)
 
         search = dlg.locator("input[type='text'], input[type='search'], input:not([type])").first
         if search.count() == 0 or not search.is_visible():
@@ -540,7 +1083,7 @@ def _try_add_from_library(page: Page, trigger_label: str, raw_name: str) -> bool
             return False
 
         search.fill(query, timeout=3000)
-        page.wait_for_timeout(550)
+        page.wait_for_timeout(320)
 
         # Find exact first-line title match among visible result buttons
         target_norm = query.lower()
@@ -563,7 +1106,7 @@ def _try_add_from_library(page: Page, trigger_label: str, raw_name: str) -> bool
             return False
 
         matched_btn.click(timeout=4000)
-        page.wait_for_timeout(450)
+        page.wait_for_timeout(250)
 
         # Step 2: Click "Selecionar conteúdo" / "Selecionar ritual" / "Selecionar item" / "Selecionar arma"
         selected = False
@@ -576,7 +1119,7 @@ def _try_add_from_library(page: Page, trigger_label: str, raw_name: str) -> bool
             if sel_btn.count() > 0 and sel_btn.is_visible() and not sel_btn.is_disabled():
                 sel_btn.click(timeout=4000)
                 selected = True
-                page.wait_for_timeout(550)
+                page.wait_for_timeout(300)
 
         if not selected:
             _close_any_dialog(page)
@@ -596,7 +1139,7 @@ def _try_add_from_library(page: Page, trigger_label: str, raw_name: str) -> bool
                     form_dlg.wait_for(state="hidden", timeout=8000)
                 except Exception:
                     pass
-                page.wait_for_timeout(300)
+                page.wait_for_timeout(120)
             else:
                 _close_any_dialog(page)
                 return False
@@ -720,389 +1263,82 @@ def _import_single_character(page: Page, char: Dict[str, Any], log: Callable[[st
     submit_btn.scroll_into_view_if_needed(timeout=5000)
     submit_btn.click(timeout=10000)
     page.wait_for_url(re.compile(r"/fichas/[0-9a-f]{8}-[0-9a-f]{4}-", re.I), timeout=30000)
-    page.wait_for_timeout(1200)
+    page.wait_for_timeout(900)
 
-    _dismiss_initial_overlays(page)
+    # Extract sheet UUID token from URL for blazing-fast direct API requests
+    m_tok = re.search(r"/fichas/([0-9a-f-]{36})", page.url, re.I)
+    sheet_token = m_tok.group(1) if m_tok else ""
 
-    # --- Sheet Editor: Perícias ---
+    # --- Sheet Editor: Perícias (1 single PATCH request!) ---
     trained_skills = [
         (sk, vals)
         for sk, vals in char["skills"].items()
         if str(vals.get("g", "0")) != "0" or str(vals.get("b", "0")) != "0"
     ]
-    if trained_skills:
+    if trained_skills and sheet_token:
         log(f"    Preenchendo {len(trained_skills)} perícias...")
-        try:
-            show_all = page.get_by_role("button", name=re.compile(r"Mostrar todas", re.I)).first
-            if show_all.count() > 0 and show_all.is_visible():
-                show_all.click()
-                page.wait_for_timeout(300)
-        except Exception:
-            pass
+        _api_patch_skills(page, sheet_token, trained_skills)
 
-        for sk_name, vals in trained_skills:
-            fop_name = CRIS_TO_FICHASOP_SKILL.get(sk_name, sk_name)
-            try:
-                edit_btn = page.get_by_role("button", name=re.compile(rf"^Editar\s+{re.escape(fop_name)}$", re.I)).first
-                if edit_btn.count() == 0:
-                    continue
-                edit_btn.scroll_into_view_if_needed(timeout=3000)
-                edit_btn.click(timeout=4000)
-                dialog = page.locator("[role='dialog']").last
-                dialog.wait_for(state="visible", timeout=5000)
-
-                grau = TRAIN_TO_GRAU.get(str(vals.get("g", "0")), "0")
-                train_sel = dialog.get_by_label(re.compile(r"Grau de treinamento", re.I)).first
-                if train_sel.count() > 0:
-                    train_sel.select_option(grau, timeout=3000)
-
-                bonus_val = str(vals.get("b", "0"))
-                if bonus_val != "0":
-                    bonus_inp = dialog.get_by_label(re.compile(r"B[ôo]nus adicional", re.I)).first
-                    if bonus_inp.count() > 0:
-                        bonus_inp.fill(bonus_val, timeout=3000)
-
-                save_sk = dialog.get_by_role("button", name=re.compile(r"^\s*Salvar\s*$", re.I)).first
-                save_sk.scroll_into_view_if_needed(timeout=3000)
-                save_sk.click(timeout=4000)
-                dialog.wait_for(state="hidden", timeout=6000)
-                page.wait_for_timeout(150)
-            except Exception:
-                _close_any_dialog(page)
-
-    # --- Sheet Editor: Armas / Combate ---
-    _dismiss_initial_overlays(page, max_rounds=4)
-    if char["weapons"]:
+    # --- Sheet Editor: Armas / Combate (Compêndio API + batched POST) ---
+    if char["weapons"] and sheet_token:
         log(f"    Adicionando {len(char['weapons'])} ataque(s)...")
-        try:
-            armas_tab = page.get_by_role("tab", name=re.compile(r"Armas", re.I)).first
-            if armas_tab.count() > 0 and armas_tab.is_visible():
-                armas_tab.click()
-                page.wait_for_timeout(200)
-        except Exception:
-            pass
+        _api_import_weapons(page, sheet_token, char["weapons"])
 
-        for w in char["weapons"]:
-            try:
-                if _try_add_from_library(page, "Adicionar Arma", w["name"]):
-                    continue
-                add_btn = page.get_by_role("button", name=re.compile(r"Adicionar Arma", re.I)).first
-                add_btn.scroll_into_view_if_needed(timeout=3000)
-                add_btn.click(timeout=4000)
-                page.wait_for_timeout(250)
-                criar_btn = page.get_by_role("button", name=re.compile(r"Criar arma", re.I)).first
-                if criar_btn.count() > 0 and criar_btn.is_visible():
-                    criar_btn.click(timeout=4000)
-                dialog = page.locator("[role='dialog']").last
-                dialog.wait_for(state="visible", timeout=5000)
-
-                dialog.get_by_label(re.compile(r"^\s*Nome", re.I)).first.fill(w["name"][:120], timeout=3000)
-                if w["damage"]:
-                    dano_inp = dialog.get_by_label(re.compile(r"^\s*Dano\s*$", re.I)).first
-                    if dano_inp.count() > 0:
-                        dano_inp.fill(w["damage"][:60], timeout=3000)
-
-                # Fill FichasOP weapon combobox inputs (crit margin, crit mult, attack test, damage type, range)
-                for sel_id, val in [
-                    ("#sheet-weapon-type", w.get("damage_type", "")),
-                    ("#sheet-weapon-range", w.get("range", "")),
-                    ("#sheet-weapon-crit_margin", w.get("crit_margin", "")),
-                    ("#sheet-weapon-crit", w.get("crit_mult", "")),
-                    ("#sheet-weapon-attack", w.get("attack_skill", "")),
-                ]:
-                    if not val:
-                        continue
-                    try:
-                        inp = dialog.locator(sel_id).first
-                        if inp.count() > 0 and inp.is_visible():
-                            inp.click(timeout=2000)
-                            inp.fill(str(val), timeout=2000)
-                            page.wait_for_timeout(150)
-                            # Pick matching dropdown option (starts with value, e.g. "Pontaria\nAgilidade d20 + Pontaria")
-                            opt = page.locator("[role='option']", has_text=re.compile(rf"^\s*{re.escape(str(val))}\b", re.I)).first
-                            if opt.count() > 0 and opt.is_visible():
-                                opt.click(timeout=1500)
-                            else:
-                                inp.press("Enter")
-                            page.wait_for_timeout(100)
-                    except Exception:
-                        pass
-
-                if w["details"]:
-                    det_inp = dialog.get_by_label(re.compile(r"Detalhes", re.I)).first
-                    if det_inp.count() > 0:
-                        det_inp.fill(w["details"][:2000], timeout=3000)
-
-                save_btn = dialog.get_by_role("button", name=re.compile(r"^\s*Salvar\s*$", re.I)).first
-                if save_btn.count() > 0 and not save_btn.is_disabled():
-                    save_btn.scroll_into_view_if_needed(timeout=3000)
-                    save_btn.click(timeout=4000)
-                    dialog.wait_for(state="hidden", timeout=6000)
-                else:
-                    _close_any_dialog(page)
-                page.wait_for_timeout(200)
-            except Exception:
-                _close_any_dialog(page)
-
-    # --- Sheet Editor: Itens / Inventário ---
-    _dismiss_initial_overlays(page, max_rounds=4)
-    if char["inventory"]:
+    # --- Sheet Editor: Itens / Inventário (batched POST) ---
+    if char["inventory"] and sheet_token:
         log(f"    Adicionando {len(char['inventory'])} item(ns) no inventário...")
-        try:
-            itens_tab = page.get_by_role("tab", name=re.compile(r"Itens", re.I)).first
-            if itens_tab.count() > 0 and itens_tab.is_visible():
-                itens_tab.click(timeout=3000)
-                page.wait_for_timeout(200)
-        except Exception:
-            pass
+        _api_import_inventory(page, sheet_token, char["inventory"])
 
-        for it in char["inventory"]:
-            try:
-                if _try_add_from_library(page, "Adicionar Item", it["n"]):
-                    continue
-                add_btn = page.get_by_role("button", name=re.compile(r"Adicionar Item", re.I)).first
-                add_btn.scroll_into_view_if_needed(timeout=3000)
-                add_btn.click(timeout=4000)
-                page.wait_for_timeout(250)
-                criar_btn = page.get_by_role("button", name=re.compile(r"Criar item", re.I)).first
-                if criar_btn.count() > 0 and criar_btn.is_visible():
-                    criar_btn.click(timeout=4000)
-                dialog = page.locator("[role='dialog']").last
-                dialog.wait_for(state="visible", timeout=5000)
-
-                dialog.get_by_label(re.compile(r"^\s*Nome", re.I)).first.fill(it["n"][:120], timeout=3000)
-                esp_inp = dialog.get_by_label(re.compile(r"Espa[çc]os", re.I)).first
-                if esp_inp.count() > 0:
-                    esp_inp.fill(str(it.get("esp", 1)), timeout=3000)
-                cat_inp = dialog.get_by_label(re.compile(r"Categoria", re.I)).first
-                if cat_inp.count() > 0:
-                    cat_inp.fill(CAT_TO_NUM.get(str(it.get("cat", "0")).upper(), "0"), timeout=3000)
-                if it.get("d"):
-                    det_inp = dialog.get_by_label(re.compile(r"Detalhes", re.I)).first
-                    if det_inp.count() > 0:
-                        det_inp.fill(it["d"][:2000], timeout=3000)
-
-                save_btn = dialog.get_by_role("button", name=re.compile(r"^\s*Salvar\s*$", re.I)).first
-                if save_btn.count() > 0 and not save_btn.is_disabled():
-                    save_btn.scroll_into_view_if_needed(timeout=3000)
-                    save_btn.click(timeout=4000)
-                    dialog.wait_for(state="hidden", timeout=6000)
-                else:
-                    _close_any_dialog(page)
-                page.wait_for_timeout(200)
-            except Exception:
-                _close_any_dialog(page)
-
-    # --- Sheet Editor: Habilidades & Poderes Paranormais ---
-    _dismiss_initial_overlays(page, max_rounds=4)
-    if char["abilities"]:
-        # Collect already-present ability names (auto-granted by Classe, Origem, Trilha) to avoid duplicates
-        existing_text = ""
-        try:
-            for tab_lbl in ["Habilidades", "Poderes", "Paranormais"]:
-                t = page.get_by_role("tab", name=re.compile(rf"^\s*{tab_lbl}\s*$", re.I)).first
-                if t.count() > 0 and t.is_visible():
-                    t.click(timeout=2000)
-                    page.wait_for_timeout(150)
-                    existing_text += "\n" + (page.locator("main[data-sheet-screen]").inner_text() or "")
-            # Switch back to "Habilidades" tab where button[aria-label="Adicionar habilidade"] lives!
-            hab_tab = page.get_by_role("tab", name=re.compile(r"^\s*Habilidades\s*$", re.I)).first
-            if hab_tab.count() > 0 and hab_tab.is_visible():
-                hab_tab.click(timeout=2000)
-                page.wait_for_timeout(200)
-        except Exception:
-            pass
-        existing_low = existing_text.lower()
-
+    # --- Sheet Editor: Habilidades & Poderes Paranormais (Compêndio API w/ modifiers + homebrew POST) ---
+    if char["abilities"] and sheet_token:
         log(f"    Adicionando {len(char['abilities'])} habilidade(s)/poder(es) (catálogo oficial + homebrew, sem duplicar)...")
-        for h in char["abilities"]:
-            try:
-                clean_q = _clean_catalog_query(h["n"]).rstrip(".")
-                # Skip if already auto-granted by Classe/Origem/Trilha
-                if clean_q and len(clean_q) >= 4 and clean_q.lower() in existing_low:
-                    continue
+        _api_import_abilities(page, sheet_token, char["abilities"])
 
-                # FichasOP auto-switches to 'Paranormais'/'Poderes' after adding a power; switch back to 'Habilidades' so the '+' button is always present
-                try:
-                    if page.locator('button[aria-label="Adicionar habilidade"], button[title="Adicionar habilidade"]').count() == 0:
-                        hab_tab = page.get_by_role("tab", name=re.compile(r"^\s*Habilidades\s*$", re.I)).first
-                        if hab_tab.count() > 0 and hab_tab.is_visible():
-                            hab_tab.click(timeout=2000)
-                            page.wait_for_timeout(200)
-                except Exception:
-                    pass
-
-                if _try_add_from_library(page, "Adicionar habilidade", h["n"]):
-                    existing_low += "\n" + clean_q.lower()
-                    continue
-
-                # Fallback: Criar habilidade (homebrew / custom) using exact input IDs
-                add_btn = page.locator('button[aria-label="Adicionar habilidade"], button[title="Adicionar habilidade"]').first
-                if add_btn.count() == 0:
-                    add_btn = page.get_by_role("button", name=re.compile(r"Adicionar habilidade", re.I)).first
-                add_btn.scroll_into_view_if_needed(timeout=3000)
-                add_btn.click(timeout=4000)
-                page.wait_for_timeout(250)
-                criar_btn = page.get_by_role("button", name=re.compile(r"Criar habilidade", re.I)).first
-                if criar_btn.count() > 0 and criar_btn.is_visible():
-                    criar_btn.click(timeout=4000)
-                dialog = page.locator("[role='dialog']").last
-                dialog.wait_for(state="visible", timeout=5000)
-                page.wait_for_timeout(200)
-
-                dialog.locator("#sheet-ability-name").fill(h["n"][:120], timeout=3000)
-                desc_text = (h.get("d") or "").strip() or h["n"]
-                dialog.locator("#sheet-ability-description").fill(desc_text[:3000], timeout=3000)
-
-                # If first line is a paranormal element, tag category as Poder paranormal + element
-                first_line = desc_text.splitlines()[0].strip().upper() if desc_text.splitlines() else ""
-                if first_line in ("SANGUE", "MORTE", "ENERGIA", "CONHECIMENTO", "MEDO"):
-                    try:
-                        cat_sel = dialog.locator("#sheet-ability-category")
-                        if cat_sel.count() > 0:
-                            cat_sel.select_option(label=re.compile(r"Poder paranormal", re.I))
-                        el_sel = dialog.locator("#sheet-ability-element")
-                        if el_sel.count() > 0 and first_line != "MEDO":
-                            el_sel.select_option(label=re.compile(first_line, re.I))
-                    except Exception:
-                        pass
-
-                save_btn = dialog.get_by_role("button", name=re.compile(r"^\s*Adicionar\s*$", re.I)).first
-                if save_btn.count() > 0 and not save_btn.is_disabled():
-                    save_btn.scroll_into_view_if_needed(timeout=3000)
-                    save_btn.click(timeout=5000)
-                    dialog.wait_for(state="hidden", timeout=8000)
-                    existing_low += "\n" + clean_q.lower()
-                else:
-                    _close_any_dialog(page)
-                page.wait_for_timeout(200)
-            except Exception:
-                _close_any_dialog(page)
-
-    # --- Sheet Editor: Rituais ---
-    _dismiss_initial_overlays(page, max_rounds=4)
-    if char["rituals"]:
+    # --- Sheet Editor: Rituais (Compêndio API w/ symbols + homebrew POST) ---
+    if char["rituals"] and sheet_token:
         log(f"    Adicionando {len(char['rituals'])} ritual(is) (catálogo oficial + homebrew)...")
-        for r in char["rituals"]:
-            try:
-                if _try_add_from_library(page, "Adicionar ritual", r["n"]):
-                    continue
-
-                # Fallback: Criar ritual (homebrew / custom) using exact IDs
-                add_btn = page.locator('button[aria-label="Adicionar ritual"], button[title="Adicionar ritual"]').first
-                if add_btn.count() == 0:
-                    add_btn = page.get_by_role("button", name=re.compile(r"Adicionar ritual", re.I)).first
-                add_btn.scroll_into_view_if_needed(timeout=3000)
-                add_btn.click(timeout=4000)
-                page.wait_for_timeout(250)
-                criar_btn = page.get_by_role("button", name=re.compile(r"Criar ritual", re.I)).first
-                if criar_btn.count() > 0 and criar_btn.is_visible():
-                    criar_btn.click(timeout=4000)
-                dialog = page.locator("[role='dialog']").last
-                dialog.wait_for(state="visible", timeout=5000)
-                page.wait_for_timeout(200)
-
-                details = _parse_ritual_details(r)
-                dialog.locator("#sheet-ritual-name").fill(r["n"][:120], timeout=3000)
-
-                for sel_id, val in [
-                    ("#sheet-ritual-circle", details["circle"]),
-                    ("#sheet-ritual-casting", details["casting"]),
-                    ("#sheet-ritual-range", details["range"]),
-                    ("#sheet-ritual-target", details["target"]),
-                    ("#sheet-ritual-duration", details["duration"]),
-                    ("#sheet-ritual-resistance", details["resistance"]),
-                ]:
-                    if not val:
-                        continue
-                    try:
-                        inp = dialog.locator(sel_id).first
-                        if inp.count() > 0 and inp.is_visible():
-                            inp.fill(val[:80], timeout=2000)
-                    except Exception:
-                        pass
-
-                if r.get("el"):
-                    try:
-                        el_cb = dialog.get_by_role("checkbox", name=re.compile(rf"^\s*{re.escape(r['el'])}\s*$", re.I)).first
-                        if el_cb.count() > 0 and el_cb.is_visible() and not el_cb.is_checked():
-                            el_cb.click(timeout=2000)
-                    except Exception:
-                        pass
-
-                dialog.locator("#sheet-ritual-effect").fill(details["effect"][:3000], timeout=3000)
-
-                if details["discente_pe"]:
-                    try:
-                        dialog.locator("#sheet-ritual-discente_pe").fill(details["discente_pe"], timeout=1500)
-                    except Exception:
-                        pass
-                if details["discente_effect"]:
-                    try:
-                        dialog.locator("#sheet-ritual-discente_effect").fill(details["discente_effect"][:1500], timeout=1500)
-                    except Exception:
-                        pass
-                if details["verdadeiro_pe"]:
-                    try:
-                        dialog.locator("#sheet-ritual-verdadeiro_pe").fill(details["verdadeiro_pe"], timeout=1500)
-                    except Exception:
-                        pass
-                if details["verdadeiro_effect"]:
-                    try:
-                        dialog.locator("#sheet-ritual-verdadeiro_effect").fill(details["verdadeiro_effect"][:1500], timeout=1500)
-                    except Exception:
-                        pass
-
-                save_btn = dialog.get_by_role("button", name=re.compile(r"^\s*Criar\s*$", re.I)).first
-                if save_btn.count() > 0 and not save_btn.is_disabled():
-                    save_btn.scroll_into_view_if_needed(timeout=3000)
-                    save_btn.click(timeout=5000)
-                    dialog.wait_for(state="hidden", timeout=8000)
-                else:
-                    _close_any_dialog(page)
-                page.wait_for_timeout(200)
-            except Exception:
-                _close_any_dialog(page)
+        _api_import_rituals(page, sheet_token, char["rituals"])
 
     # --- Sheet Editor: Descrição (História, Aparência, Personalidade, Anotações) ---
-    _dismiss_initial_overlays(page, max_rounds=4)
-    try:
-        if char["historia"] or char["aparencia"]:
-            tab_hist = page.get_by_role("tab", name=re.compile(r"Hist[óo]ria", re.I)).first
-            if tab_hist.count() > 0 and tab_hist.is_visible():
-                tab_hist.scroll_into_view_if_needed()
-                tab_hist.click()
-                page.wait_for_timeout(250)
-                if char["historia"]:
-                    ta = page.get_by_label(re.compile(r"Hist[óo]ria", re.I)).first
-                    if ta.count() > 0 and ta.is_visible():
-                        ta.fill(char["historia"][:4500])
-                if char["aparencia"]:
-                    ta = page.get_by_label(re.compile(r"Apar[êe]ncia", re.I)).first
-                    if ta.count() > 0 and ta.is_visible():
-                        ta.fill(char["aparencia"][:4500])
+    if char["historia"] or char["aparencia"] or char["personalidade"] or char["anotacoes"]:
+        _dismiss_initial_overlays(page, max_rounds=4)
+        try:
+            if char["historia"] or char["aparencia"]:
+                tab_hist = page.get_by_role("tab", name=re.compile(r"Hist[óo]ria", re.I)).first
+                if tab_hist.count() > 0 and tab_hist.is_visible():
+                    tab_hist.scroll_into_view_if_needed()
+                    tab_hist.click()
+                    page.wait_for_timeout(200)
+                    if char["historia"]:
+                        ta = page.get_by_label(re.compile(r"Hist[óo]ria", re.I)).first
+                        if ta.count() > 0 and ta.is_visible():
+                            ta.fill(char["historia"][:4500])
+                    if char["aparencia"]:
+                        ta = page.get_by_label(re.compile(r"Apar[êe]ncia", re.I)).first
+                        if ta.count() > 0 and ta.is_visible():
+                            ta.fill(char["aparencia"][:4500])
 
-        if char["personalidade"]:
-            tab_det = page.get_by_role("tab", name=re.compile(r"Detalhes", re.I)).first
-            if tab_det.count() > 0 and tab_det.is_visible():
-                tab_det.click()
-                page.wait_for_timeout(250)
-                ta = page.get_by_label(re.compile(r"Personalidade", re.I)).first
-                if ta.count() > 0 and ta.is_visible():
-                    ta.fill(char["personalidade"][:4500])
+            if char["personalidade"]:
+                tab_det = page.get_by_role("tab", name=re.compile(r"Detalhes", re.I)).first
+                if tab_det.count() > 0 and tab_det.is_visible():
+                    tab_det.click()
+                    page.wait_for_timeout(200)
+                    ta = page.get_by_label(re.compile(r"Personalidade", re.I)).first
+                    if ta.count() > 0 and ta.is_visible():
+                        ta.fill(char["personalidade"][:4500])
 
-        if char["anotacoes"]:
-            tab_not = page.get_by_role("tab", name=re.compile(r"Anota[çc][õo]es", re.I)).first
-            if tab_not.count() > 0 and tab_not.is_visible():
-                tab_not.click()
-                page.wait_for_timeout(250)
-                ed = page.locator("[contenteditable='true']").first
-                if ed.count() > 0 and ed.is_visible():
-                    ed.click()
-                    ed.fill(char["anotacoes"][:4800])
-        page.wait_for_timeout(1200)
-    except Exception:
-        pass
+            if char["anotacoes"]:
+                tab_not = page.get_by_role("tab", name=re.compile(r"Anota[çc][õo]es", re.I)).first
+                if tab_not.count() > 0 and tab_not.is_visible():
+                    tab_not.click()
+                    page.wait_for_timeout(200)
+                    ed = page.locator("[contenteditable='true']").first
+                    if ed.count() > 0 and ed.is_visible():
+                        ed.click()
+                        ed.fill(char["anotacoes"][:4800])
+            page.wait_for_timeout(800)
+        except Exception:
+            pass
 
 
 def run_import_to_fichasop(
